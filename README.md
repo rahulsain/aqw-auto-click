@@ -40,7 +40,15 @@ Windows may warn about an unsigned exe. Compare the file's SHA256 with the relea
 - **Drop box**: `box`, `accept <item|number|all>`, `decline <item|number|all>` click the row's tick or cross
   for you - only when you ask.
 - **Stats**: CSV log per session, `history`, `compare` (best class per room), skill-use hints.
+- **Reading you can check**: numbers (drop amounts, quest progress) are read by each digit's shape,
+  learned from your own game; `ocr` shows what was corrected, with pictures in `logs/ocr_samples/`.
 - Runs under a small supervisor so `restart` reloads the code in the same window.
+
+## Updating
+
+The helper tells you when a new release is out (also on Discord). Type `update` (or `!aqw update`):
+it downloads the release, checks it against the release's `SHA256SUMS.txt`, installs it and restarts.
+Your settings and logs stay as they are. `update auto on` does it by itself at start.
 
 ## Requirements
 
@@ -93,8 +101,8 @@ No keys are sent and nothing is fetched from the internet while testing.
 
 ## Files it creates (not in this repo)
 
-`screen_settings.json`, `skill_profiles.json`, `items.json`, `name_fixes.json`, `wiki_cache.json`, `logs\`,
-`commands.txt`. All are ignored by `.gitignore`.
+`screen_settings.json`, `skill_profiles.json`, `items.json`, `name_fixes.json`, `digit_glyphs.json`,
+`wiki_cache.json`, `logs\`, `commands.txt`. All are ignored by `.gitignore`.
 
 ## Credits
 

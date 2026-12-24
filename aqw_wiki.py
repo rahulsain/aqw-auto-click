@@ -399,6 +399,11 @@ class Wiki:
     def key(name: str) -> str:
         return re.sub(r"[^a-z0-9]", "", name.lower())
 
+    def titles(self) -> list[str]:
+        """Names of the item pages in the cache (not the 'several pages share this name' ones)."""
+        return [p["title"] for p in list(self.pages.values()) if isinstance(p, dict) and p.get("title")
+                and "disambiguation" not in (p.get("tags") or [])]
+
     def save(self) -> None:
         with self.lock:
             if self.path is None or not self.dirty:

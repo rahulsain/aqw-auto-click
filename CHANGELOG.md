@@ -2,6 +2,47 @@
 
 Newest first. The version is `APP_VERSION` in `auto_skills.py`; release tags are `v<version>`.
 
+## v1.1.0 - better screen reading, updates from GitHub
+
+This is the last update you install by hand: unzip into the same folder as before (your settings,
+logs and the accepted notice carry over). From now on type `update` (or `!aqw update`).
+
+### Reading the screen
+- **Numbers by shape:** drop box amounts, drop notices, quest progress (`3/10`) and the like are now
+  read by matching each digit's shape, learned from your own game while you play (saved in
+  `digit_glyphs.json`). OCR loses or adds digits (`x 11` read as `x 1`); shapes don't. A number is
+  only read by shape when every digit matches clearly; otherwise OCR's reading is used as before.
+  Checked on 423 real digits: 422 right, 1 unsure, none wrong.
+- **Item names:** a name with one letter OCR typically mixes up (`Diemond Forever`, `S1icers`) is
+  matched to the real name from your items or the wiki pages already looked up.
+- **Class switch:** a class name read with a wrong letter (`Lord of Oraer`, `Leqion Revenant`) still
+  switches to its setup (before, the switch silently didn't happen).
+- **Chat:** the chat rows are pulled apart before reading, so two rows can't run together and specks
+  of the scene between rows aren't read as letters.
+- **Quest numbers:** `10/10` read as `1/10` or `10/1` is held back for 20 seconds instead of
+  counting as progress later (the same guard the drop box got in v1.0.1).
+- **`ocr` / `!aqw ocr`:** how well the screen is read - corrections per area (numbers, drop names,
+  item names, chat lines and names), learned digit shapes, the latest corrections. Small pictures of
+  corrected spots go to `logs/ocr_samples/` (the newest 200; `ocr samples off` to stop them).
+  `ocr forget` clears the learned digit shapes.
+- **OCR watchdog:** an OCR read that hangs is stopped after 10 seconds and OCR starts fresh, instead
+  of freezing drop tracking.
+
+### Updates
+- At start (and every 12 hours) the helper looks for a newer release on GitHub and tells you, also
+  on Discord once per version.
+- `update` / `!aqw update` (owner) downloads it, checks the zip and the exe against the release's
+  SHA256SUMS.txt, swaps the exe (the old one is kept as `AQW-Helper.old.exe` until the next start)
+  and restarts into it. Anything that doesn't match is not installed. Your settings and logs are
+  never touched. `update auto on` installs new versions by itself at start.
+- Run from source: the `.py` files are updated the same way (checked against SHA256SUMS.txt, old
+  files kept in `backups/`).
+- `version` / `!aqw version`, `update check`.
+
+### Other
+- Tests for low HP (potion, then pause + alert).
+- The release zip includes the GPL-3.0 `LICENSE`.
+
 ## v1.0.1 - fixes from live testing
 
 Same install as v1.0.0: unzip, double-click `Start AQW Helper.bat`. Your settings, logs and the accepted

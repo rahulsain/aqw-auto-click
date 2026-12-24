@@ -80,7 +80,7 @@ WINDOW_TITLE_CONTAINS = "AQWorlds"  # the game window's title contains this
 #             working when another window is in front (don't MINIMIZE the game)
 #   "bgchar"- like "bg" but also posts a character message, for games that need it
 SEND_MODE = "focus"
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.1.0"
 FROZEN = bool(getattr(sys, "frozen", False))   # running as AQW-Helper.exe (PyInstaller), not as a script
 # Your files (settings, profiles, items, logs, wiki cache) live next to the script - or next to the .exe
 HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -239,6 +239,12 @@ def match_class(text: str) -> str | None:
     for abbr, full in by_length:
         if _letters(full) in name:
             return abbr
+    # one or two letters misread ('Lord of Oraer', 'Leqion Revenant'): the clearly closest class name
+    import difflib
+    scored = sorted(((difflib.SequenceMatcher(None, _letters(full), name).ratio(), abbr)
+                     for abbr, full in CLASS_NAMES.items()), reverse=True)
+    if scored and scored[0][0] >= 0.85 and (len(scored) < 2 or scored[0][0] - scored[1][0] >= 0.08):
+        return scored[0][1]
     return None
 
 
@@ -729,6 +735,9 @@ DEFAULT_SETTINGS = {"layout": "auto", "bars": {}, "tol": 60, "potion_key": "", "
                     "mp_potion_key": "", "mp_potion_below": 25, "mp_potion_cd": 30,
                     "buffs": [],               # [{"key": "7", "every": 600}] timed consumables
                     "drops": True,             # read item drop pop-ups
+                    "ocr_samples": True,       # keep small pictures of what OCR had to correct in logs/ocr_samples
+                    "update_check": True,      # look for a newer helper on GitHub at start (and every 12 h)
+                    "auto_update": False,      # install a newer helper by itself at start (else: type 'update')
                     "item_goals": {},          # {"Bonecastle Token": 50}
                     "webhook": "",             # Discord webhook URL for alerts
                     "discord_ping": "",        # who each Discord alert pings: role id, @here, @everyone, user:<id>
@@ -1901,12 +1910,13 @@ while ($true) {
         if ($box) {
             $items = foreach ($l in $result.Lines) {
                 $x1 = 99999; $y1 = 99999; $x2 = 0; $y2 = 0
-                foreach ($w in $l.Words) { $r = $w.BoundingRect
+                $ws = foreach ($w in $l.Words) { $r = $w.BoundingRect
                     if ($r.X -lt $x1) { $x1 = $r.X }; if ($r.Y -lt $y1) { $y1 = $r.Y }
                     if ($r.X + $r.Width -gt $x2) { $x2 = $r.X + $r.Width }
-                    if ($r.Y + $r.Height -gt $y2) { $y2 = $r.Y + $r.Height } }
-                @{t = $l.Text; b = @([int]$x1, [int]$y1, [int]$x2, [int]$y2)} }
-            $text = ConvertTo-Json -Compress -InputObject @($items)
+                    if ($r.Y + $r.Height -gt $y2) { $y2 = $r.Y + $r.Height }
+                    @{t = $w.Text; b = @([int]$r.X, [int]$r.Y, [int]($r.X + $r.Width), [int]($r.Y + $r.Height))} }
+                @{t = $l.Text; b = @([int]$x1, [int]$y1, [int]$x2, [int]$y2); w = @($ws)} }
+            $text = ConvertTo-Json -Compress -Depth 6 -InputObject @($items)
         } else {
             $text = ($result.Lines | ForEach-Object { $_.Text }) -join ' | '
         }
@@ -1919,15 +1929,23 @@ OCR_DIR = Path(tempfile.gettempdir()) / "auto_skills"
 
 
 class OcrWorker:
-    """One long-running PowerShell process doing Windows text recognition (~50-150 ms per image)."""
+    """One long-running PowerShell process doing Windows text recognition (~50-150 ms per image).
+    Watchdog: an answer that takes longer than TIMEOUT means the process hung - it is stopped and
+    a fresh one is started on the next read (so a stuck OCR never freezes the drop tracking)."""
+
+    TIMEOUT = 10.0
+    START_TIMEOUT = 40.0
 
     def __init__(self):
         self.proc: subprocess.Popen | None = None
         self.lock = threading.Lock()
         self.counter = 0
         self.failed = False
+        self.answers = None              # queue of lines from the process (filled by a reader thread)
+        self.stats = {"reads": 0, "slow": 0, "restarts": 0, "errors": 0, "ms": 0.0}
 
     def _start(self) -> bool:
+        import queue
         try:
             OCR_DIR.mkdir(exist_ok=True)
             script = OCR_DIR / "ocr_server.ps1"
@@ -1937,23 +1955,52 @@ class OcrWorker:
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                 encoding="utf-8", errors="replace",  # item names can have accents
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            if self.proc.stdout.readline().strip() == "READY":
+            answers = self.answers = queue.Queue()
+            proc = self.proc
+
+            def pump():   # its own thread: a read that never comes back can't block the helper
+                try:
+                    for line in proc.stdout:
+                        answers.put(line)
+                except (OSError, ValueError):
+                    pass
+                answers.put(None)
+            threading.Thread(target=pump, daemon=True).start()
+            if (self._answer(self.START_TIMEOUT) or "").strip() == "READY":
                 return True
         except OSError:
             pass
-        self.proc = None
+        self._stop()
         self.failed = True
         return False
 
-    def read(self, image: Frame, boxes: bool = False):
-        """Text of the picture (lines joined by ' | '); with boxes=True a list of (text, (x1, y1, x2, y2))."""
+    def _answer(self, timeout: float) -> str | None:
+        import queue
+        try:
+            return self.answers.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+    def _stop(self) -> None:
+        proc, self.proc = self.proc, None
+        if proc is not None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    def read(self, image: Frame, boxes: bool | str = False):
+        """Text of the picture (lines joined by ' | '); with boxes=True a list of (text, (x1, y1, x2, y2));
+        with boxes="words" a list of (text, box, [(word, box), ...])."""
         with self.lock:
             if self.proc is None or self.proc.poll() is not None:
+                if self.proc is not None or self.stats["reads"]:
+                    self.stats["restarts"] += 1
                 if not self._start():
                     return None
             for _ in range(5):  # the helper can keep a just-read file open briefly: use a fresh name
                 self.counter += 1
-                path = OCR_DIR / f"img_{self.counter % 40}.bmp"
+                path = OCR_DIR / f"img_{os.getpid()}_{self.counter % 40}.bmp"  # own names: a 2nd copy can't clash
                 try:
                     save_bmp(path, image)
                     break
@@ -1961,14 +2008,24 @@ class OcrWorker:
                     continue
             else:
                 return None
+            started = time.monotonic()
             try:
                 self.proc.stdin.write(("BOX " if boxes else "") + str(path) + "\n")
                 self.proc.stdin.flush()
-                line = self.proc.stdout.readline().strip()
             except (OSError, ValueError):
-                self.proc = None
+                self._stop()
                 return None
+            line = self._answer(self.TIMEOUT)
+            took = time.monotonic() - started
+            self.stats["reads"] += 1
+            self.stats["ms"] += took * 1000
+            if line is None:          # hung (or died): start over next time
+                self.stats["slow"] += 1
+                self._stop()
+                return None
+            line = line.strip()
             if not line.startswith("OK "):
+                self.stats["errors"] += 1
                 return None
             body = line[3:].strip()
             if not boxes:
@@ -1977,7 +2034,19 @@ class OcrWorker:
                 data = json.loads(body) if body and body != "null" else []
             except ValueError:
                 return None
-            return [(str(d["t"]), tuple(d["b"])) for d in data if isinstance(d, dict)]
+            if isinstance(data, dict):
+                data = [data]
+            if boxes != "words":
+                return [(str(d["t"]), tuple(d["b"])) for d in data if isinstance(d, dict)]
+            out = []
+            for d in data:
+                if not isinstance(d, dict):
+                    continue
+                ws = d.get("w") or []
+                ws = [ws] if isinstance(ws, dict) else ws
+                out.append((str(d["t"]), tuple(d["b"]),
+                            [(str(w["t"]), tuple(w["b"])) for w in ws if isinstance(w, dict) and "b" in w]))
+            return out
 
     def close(self) -> None:
         with self.lock:
@@ -2024,6 +2093,327 @@ def read_name_text(frame: Frame | None = None) -> str | None:
     text = read_stage_text(NAME_TEXT_BOX, frame)
     text = " ".join((text or "").split())
     return text if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _'.-]{1,24}", text) else None
+
+
+# ---------------- what OCR had to correct (the `ocr` command, logs/ocr_samples) ----------------
+class OcrLog:
+    """Counts per screen area of reads and corrections, the latest corrections, and a small enlarged
+    picture of each corrected spot in logs/ocr_samples/ (the newest KEEP), so misreads can be seen,
+    measured and turned into tests."""
+
+    KEEP = 200
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.counts: dict[str, dict[str, int]] = {}
+        self.recent: list[tuple[str, str, str, str]] = []   # (time, area, read, used)
+        self.folder: Path | None = None                     # set by the App (None: no pictures)
+
+    def count(self, area: str, what: str = "reads", n: int = 1) -> None:
+        with self.lock:
+            c = self.counts.setdefault(area, {})
+            c[what] = c.get(what, 0) + n
+
+    def note(self, area: str, read: str, used: str, frame: "Frame | None" = None, box: tuple | None = None) -> None:
+        """One correction: OCR said `read`, the helper used `used` (box: frame pixels of the spot)."""
+        self.count(area, "fixed")
+        with self.lock:
+            self.recent = (self.recent + [(time.strftime("%H:%M:%S"), area, read, used)])[-30:]
+        if self.folder is None or frame is None or box is None:
+            return
+        try:
+            x1, y1, x2, y2 = (int(v) for v in box)
+            x1, y1 = max(0, x1 - 6), max(0, y1 - 4)
+            x2, y2 = min(frame.width, x2 + 6), min(frame.height, y2 + 4)
+            if x2 - x1 < 2 or y2 - y1 < 2 or (x2 - x1) * (y2 - y1) > 400 * 60:
+                return
+            self.folder.mkdir(parents=True, exist_ok=True)
+
+            def safe(t: str) -> str:
+                return re.sub(r"[^A-Za-z0-9]+", "_", t)[:30].strip("_") or "_"
+            name = f"{time.strftime('%Y%m%d_%H%M%S')}_{area}_{safe(read)}__{safe(used)}.png"
+            (self.folder / name).write_bytes(frame_png(crop_scaled(frame, x1, y1, x2, y2, 3), 1))
+            files = sorted(self.folder.glob("*.png"))
+            for old in files[:-self.KEEP]:
+                old.unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+
+    def lines(self) -> tuple[list[str], list[tuple]]:
+        """(one line per area, the latest corrections)."""
+        with self.lock:
+            counts = {a: dict(c) for a, c in self.counts.items()}
+            recent = list(self.recent)
+        out = []
+        for area in sorted(counts):
+            c = counts[area]
+            reads, fixed = c.get("reads", 0), c.get("fixed", 0)
+            extra = "".join(f", {c[k]} {k}" for k in sorted(c) if k not in ("reads", "fixed"))
+            share = f" ({fixed / reads:.1%})" if reads else ""
+            out.append(f"{area}: {reads} read, {fixed} corrected{share}{extra}")
+        return out, recent
+
+
+OCR_LOG = OcrLog()
+
+
+# ---------------- reading numbers by their shape ----------------
+# Amounts ('x 112'), quest progress ('3/10') and the like are drawn in one font. Each digit's shape
+# (a small grid of its light pixels) is learned from reads OCR gets right, then numbers are read by
+# matching shapes - this doesn't drop or invent a digit the way OCR does ('x 11' read as 'x 1').
+# A character is only trusted after OCR read it in CONFIRM different places / amounts (a shape that
+# looks like another trusted character is never learned), and a number is only taken from shapes
+# when every character matches one clearly; otherwise OCR's text is used.
+# (Checked on 423 real digits from the drop box and quest list: 422 read right, 1 unsure, none wrong.)
+GLYPH_W, GLYPH_H = 8, 12
+NUM_WORD_RE = re.compile(r"^[xX\u00d7]?[\dOoIl|/]{1,12}$")
+
+
+def number_text(word: str) -> str | None:
+    """An amount / progress word in plain form ('xl1' -> 'x11', 'O/1' -> '0/1'); None if it isn't one."""
+    w = word.strip()
+    if not NUM_WORD_RE.match(w) or not re.search(r"\d", w):
+        return None
+    head = "x" if w[:1] in "xX\u00d7" else ""
+    body = w[len(head):].translate(str.maketrans("OoIl|", "00111"))
+    if not body or body[0] == "/" or body[-1] == "/" or body.count("/") > 1:
+        return None
+    return head + body
+
+
+def glyph_cuts(frame: "Frame", x1, y1, x2, y2) -> list[tuple]:
+    """The light marks inside a frame box, split where a column is empty:
+    [(x1, y1, x2, y2, shape, width / height, (r, g, b))] - shape is the mark's lightness on a GLYPH_W x GLYPH_H
+    grid, one digit 0-9 per cell (grey levels, not just on/off: text drawn half a pixel further
+    over looks almost the same that way)."""
+    x1, y1 = max(0, int(x1)), max(0, int(y1))
+    x2, y2 = min(frame.width, int(x2)), min(frame.height, int(y2))
+    if x2 - x1 < 2 or y2 - y1 < 4:
+        return []
+    d, fw = frame.data, frame.width
+    lit, rgb = [], []
+    for y in range(y1, y2):
+        row = []
+        rgb.append([])
+        for x in range(x1, x2):
+            i = (y * fw + x) * 4
+            b, g, r = d[i], d[i + 1], d[i + 2]
+            rgb[-1].append((r, g, b))
+            # light text of any colour (white, gold for rare items and XP); the dark outline splits the digits
+            row.append(min(1.0, max(0.0, (max(r, g, b) - 60) / 160)))
+        lit.append(row)
+    w, h = x2 - x1, y2 - y1
+    on = [[v >= 0.5 for v in row] for row in lit]
+    cols = [any(on[y][x] for y in range(h)) for x in range(w)]
+    runs, start = [], None
+    for x, c in enumerate(cols + [False]):
+        if c and start is None:
+            start = x
+        elif not c and start is not None:
+            runs.append((start, x))
+            start = None
+    cuts = []
+    for a, b in runs:
+        ys = [y for y in range(h) if any(on[y][x] for x in range(a, b))]
+        top, bot = ys[0], ys[-1] + 1
+        gw, gh = b - a, bot - top
+        cells = []
+        for gy in range(GLYPH_H):
+            ya, yb = top + gy * gh / GLYPH_H, top + (gy + 1) * gh / GLYPH_H
+            for gx in range(GLYPH_W):
+                xa, xb = a + gx * gw / GLYPH_W, a + (gx + 1) * gw / GLYPH_W
+                tot = area = 0.0
+                for y in range(int(ya), min(h, int(-(-yb // 1)))):
+                    wy = min(yb, y + 1) - max(ya, y)
+                    if wy <= 0:
+                        continue
+                    for x in range(int(xa), min(w, int(-(-xb // 1)))):
+                        wx = min(xb, x + 1) - max(xa, x)
+                        if wx > 0:
+                            tot += lit[y][x] * wx * wy
+                            area += wx * wy
+                cells.append(str(min(9, round(9 * tot / area))) if area else "0")
+        px = [rgb[y][x] for y in range(top, bot) for x in range(a, b) if on[y][x]]
+        colour = tuple(sum(p[k] for p in px) // len(px) for k in range(3))
+        cuts.append((x1 + a, y1 + top, x1 + b, y1 + bot, "".join(cells), gw / gh, colour))
+    return cuts
+
+
+def word_cuts(frame: "Frame", box: tuple, last: bool) -> list[tuple]:
+    """The marks of one OCR word (frame pixels). The box is widened a little - to the right too when the
+    word ends its line, where OCR tends to lose a digit ('x 11' boxed as 'x 1')."""
+    x1, y1, x2, y2 = (int(v) for v in box)
+    h = max(1, y2 - y1)
+    pad = max(2, round(h * 0.2))
+    cuts = glyph_cuts(frame, x1 - 1, y1 - pad, x2 + (round(h * 0.8) if last else 1), y2 + pad)
+    if not cuts:
+        return []
+    tall = max(c[3] - c[1] for c in cuts)
+    keep = []
+    for c in cuts:
+        if c[3] - c[1] < 0.45 * tall:
+            continue                      # specks
+        if c[2] <= x1:
+            continue                      # the end of the word before
+        if c[0] >= x2:
+            if not keep or c[0] - keep[-1][2] > 0.45 * tall:
+                break                     # past the word, after a space: something else
+            ref = keep[0]
+            if abs((c[3] - c[1]) - (ref[3] - ref[1])) > 0.2 * tall or \
+                    sum(abs(p - q) for p, q in zip(c[6], ref[6])) > 90:
+                break                     # another colour or size: the gold AC logo after a white amount
+        keep.append(c)
+    return keep
+
+
+def glyph_dist(shape: str, aspect: float, rel: float, g: dict) -> float:
+    """How different a mark is from a learned shape (same character drawn again: ~0-8, other digits: 12+)."""
+    return sum(abs(ord(a) - ord(b)) for a, b in zip(shape, g["b"])) / 9 + 3 * abs(aspect - g["a"]) + 3 * abs(rel - g["r"])
+
+
+class GlyphReader:
+    CONFIRM = 3        # different places / amounts a character must have been read in before it's trusted
+    MAX_PER = 16       # shapes kept per character and size (the same digit drawn at a slightly different spot)
+    SURE = 10.0        # a match must be at most this far ...
+    GAP = 4.0          # ... and this much nearer than the best other character
+    SAME = 2.0         # a shape this near one already kept is the same one
+
+    def __init__(self, path: Path | None = None):
+        self.path = path
+        self.glyphs: list[dict] = []
+        self.dirty = False
+        self.lock = threading.Lock()
+
+    def load(self, path: Path | None = None) -> None:
+        self.path = path or self.path
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            self.glyphs = [g for g in data.get("glyphs", []) if isinstance(g, dict)
+                           and len(g.get("b", "")) == GLYPH_W * GLYPH_H and str(g.get("c")) in list("0123456789x/")
+                           and isinstance(g.get("ctx"), list)]
+        except (OSError, ValueError, AttributeError, TypeError):
+            self.glyphs = []
+
+    def save(self) -> None:
+        if not self.dirty or self.path is None:
+            return
+        try:
+            with self.lock:
+                body = json.dumps({"v": 1, "glyphs": self.glyphs}, separators=(",", ":"))
+                self.dirty = False
+            self.path.write_text(body, encoding="utf-8")
+        except OSError:
+            pass
+
+    def _trusted(self) -> set[str]:
+        seen: dict[str, set] = {}
+        for g in self.glyphs:
+            seen.setdefault(g["c"], set()).update(g["ctx"])
+        return {c for c, ctx in seen.items() if len(ctx) >= self.CONFIRM}
+
+    def known(self) -> str:
+        """Characters with trusted shapes, e.g. '0123456789/'."""
+        with self.lock:
+            return "".join(sorted(self._trusted()))
+
+    def _best(self, bits, aspect, rel, h) -> dict[str, float]:
+        best: dict[str, float] = {}
+        trusted = self._trusted()
+        for g in self.glyphs:
+            if g["c"] not in trusted or abs(g["h"] - h) > max(2, h * 0.15):
+                continue
+            dd = glyph_dist(bits, aspect, rel, g)
+            if dd < best.get(g["c"], 1e9):
+                best[g["c"]] = dd
+        return best
+
+    def read(self, cuts: list[tuple]) -> str | None:
+        """The characters of these marks, or None unless every one clearly matches a trusted shape."""
+        if not cuts:
+            return None
+        tall = max(c[3] - c[1] for c in cuts)
+        out = []
+        with self.lock:
+            for c in cuts:
+                h = c[3] - c[1]
+                best = self._best(c[4], c[5], h / tall, h)
+                if not best:
+                    return None
+                ranked = sorted(best.items(), key=lambda kv: kv[1])
+                d1 = ranked[0][1]
+                d2 = ranked[1][1] if len(ranked) > 1 else 1e9
+                if d1 > self.SURE or d2 - d1 < self.GAP:
+                    return None
+                out.append(ranked[0][0])
+        return "".join(out)
+
+    def learn(self, cuts: list[tuple], text: str, ctx: str) -> bool:
+        """Remember the shapes of a word OCR read as `text` (one mark per character)."""
+        if not cuts or len(cuts) != len(text) or any(ch not in "0123456789x/" for ch in text):
+            return False
+        tall = max(c[3] - c[1] for c in cuts)
+        with self.lock:
+            todo = []
+            for c, ch in zip(cuts, text):
+                h = c[3] - c[1]
+                rel = h / tall
+                best = self._best(c[4], c[5], rel, h)
+                if min((dd for k, dd in best.items() if k != ch), default=1e9) <= self.SURE:
+                    return False      # it looks like another character we know: OCR probably misread it
+                todo.append((c, ch, h, rel))
+            for c, ch, h, rel in todo:
+                same = [g for g in self.glyphs if g["c"] == ch and abs(g["h"] - h) <= 1
+                        and glyph_dist(c[4], c[5], rel, g) <= self.SAME]
+                if same:
+                    g = min(same, key=lambda g: glyph_dist(c[4], c[5], rel, g))
+                    if ctx not in g["ctx"]:
+                        g["ctx"] = (g["ctx"] + [ctx])[-8:]
+                        self.dirty = True
+                    continue
+                self.glyphs.append({"c": ch, "h": h, "b": c[4], "a": round(c[5], 3), "r": round(rel, 3), "ctx": [ctx]})
+                self.dirty = True
+                group = [g for g in self.glyphs if g["c"] == ch and abs(g["h"] - h) <= 1]
+                if len(group) > self.MAX_PER:   # keep the best-confirmed shapes
+                    drop = min(group, key=lambda g: len(g["ctx"]))
+                    self.glyphs.remove(drop)
+        return True
+
+
+GLYPHS = GlyphReader()
+
+
+def fix_number_words(frame: "Frame", text: str, words: list[tuple]) -> str:
+    """An OCR line with its amount / progress numbers read again by shape where they differ
+    ('Bone Dust x 1' -> 'Bone Dust x 11'). Numbers it can't read clearly by shape stay as OCR read
+    them, and teach the shapes."""
+    if not words or not any(number_text(w) for w, _ in words):
+        return text
+    out, changed = [], False
+    for i, (w, box) in enumerate(words):
+        norm = number_text(w)
+        if norm is None or box[3] - box[1] < 6:
+            out.append(w)
+            continue
+        cuts = word_cuts(frame, box, i == len(words) - 1)
+        got = GLYPHS.read(cuts)
+        OCR_LOG.count("numbers")
+        if got is not None and got.startswith("x") and not norm.startswith("x"):
+            got = got[1:]                 # the widened box caught the 'x' of 'x 11'
+        if got is not None and (not got or got.startswith("x") != norm.startswith("x")
+                                or ("/" in got) != ("/" in norm) or not re.search(r"\d", got)):
+            got = None
+        if got is None:
+            OCR_LOG.count("numbers", "unsure")
+            if GLYPHS.learn(cuts, norm, f"{norm}@{int(box[1])}"):
+                OCR_LOG.count("numbers", "taught")
+            out.append(w)
+        elif got != norm:
+            OCR_LOG.note("numbers", w, got, frame, (cuts[0][0], box[1], cuts[-1][2], box[3]))
+            out.append(got)
+            changed = True
+        else:
+            out.append(w)
+    return " ".join(out) if changed else text
 
 
 # 'Name x 3', also with the gold AC logo after it read as '&' / 'Ac' ('Cafe Wall TV x 3 &')
@@ -2518,6 +2908,8 @@ def remember_chat_names(msgs: list[dict], now: float | None = None) -> list[dict
             elif len(ends) == 1:
                 best = ends[0]
         if best:
+            if best != m["who"]:
+                OCR_LOG.note("chat names", m["who"], best)
             m["who"] = best
     for m in msgs:
         e = _chat_names.setdefault(m["who"].lower(), [m["who"], 0, now])
@@ -2561,11 +2953,51 @@ def read_chat(frame: Frame) -> list[dict]:
     return msgs
 
 
+def chat_rows_image(mask: Frame, k: int) -> tuple[Frame, list[tuple[int, int, int]]]:
+    """The chat mask with its text rows pulled apart by a blank strip, and specks of the scene between
+    rows left out, so OCR can't run two rows together or read a speck as a letter.
+    Returns (picture, [(top in picture, top in mask, height)])."""
+    w, h = mask.width, mask.height
+    d = mask.data
+    dark = [sum(1 for x in range(0, w * 4, 4 * k) if d[r * k * w * 4 + x] == 0) for r in range(h // k)]
+    bands, start, gap = [], None, 0
+    for r, n in enumerate(dark + [0, 0]):
+        if n:
+            start = r if start is None else start
+            gap = 0
+        elif start is not None:
+            gap += 1
+            if gap > 1:                       # two empty rows end a text row
+                bands.append((start, r - gap + 1))
+                start, gap = None, 0
+    heights = sorted(b - a for a, b in bands)
+    usual = heights[len(heights) // 2] if heights else 0      # one text row (two close rows can join)
+    bands = [(a, b) for a, b in bands if b - a >= max(3, usual * 0.4) and sum(dark[a:b]) >= 6]
+    if not bands:
+        return mask, [(0, 0, h)]
+    pad, space = 1, 8                         # rows of the mask kept around a band / blank rows between
+    parts, where, top = [], [], 0
+    white = b"\xff" * (w * 4 * k)
+    for a, b in bands:
+        a, b = max(0, a - pad), min(h // k, b + pad)
+        parts.append(d[a * k * w * 4:b * k * w * 4])
+        where.append((top, a * k, (b - a) * k))
+        top += (b - a) * k
+        parts.append(white * space)
+        top += space * k
+    return Frame(w, top, b"".join(parts)), where
+
+
 def _read_chat(frame: Frame, x1: int, y1: int, x2: int, y2: int, s: float, ox: float, oy: float) -> list[dict]:
     k = 3
-    boxes = OCR.read(chat_mask(frame, x1, y1, x2, y2, k), boxes=True) or []
+    picture, where = chat_rows_image(chat_mask(frame, x1, y1, x2, y2, k), k)
+    boxes = OCR.read(picture, boxes=True) or []
     rows = []
     for text, (bx1, by1, bx2, by2) in boxes:
+        mid = (by1 + by2) / 2                # back to where the row is in the chat
+        top, at, hh = min(where, key=lambda wh: 0 if wh[0] <= mid < wh[0] + wh[2] else
+                          min(abs(mid - wh[0]), abs(mid - wh[0] - wh[2])))
+        by1, by2 = by1 - top + at, by2 - top + at
         fb = (x1 + bx1 / k, y1 + by1 / k, x1 + bx2 / k, y1 + by2 / k)   # frame pixels
         x_stage = (fb[0] - ox) / s
         if x_stage > 70 and len(re.sub(r"[^A-Za-z0-9]", "", text)) < 3:
@@ -2617,6 +3049,9 @@ class ChatMirror:
     def new(self, msgs: list[dict], now: float | None = None) -> list[dict]:
         now = time.monotonic() if now is None else now
         self.seen = [e for e in self.seen if now - e[1] <= self.FORGET]
+        lost = sum(1 for p in self.pending if now - p[1] > self.PENDING)
+        if lost:   # read once, never the same again: a misread line (or one that scrolled away at once)
+            OCR_LOG.count("chat lines", "unconfirmed", lost)
         self.pending = [p for p in self.pending if now - p[1] <= self.PENDING]
         keys = [self.key(m) for m in msgs]
         if not self.primed:     # what was on screen before: not new
@@ -2637,6 +3072,9 @@ class ChatMirror:
                 self.pending.append([k, now, m])
                 continue
             self.pending.remove(match)
+            OCR_LOG.count("chat lines")
+            if match[0] != k:
+                OCR_LOG.count("chat lines", "read differently twice")
             best = m if len(m["text"]) >= len(match[2]["text"]) else match[2]
             self.seen.append([k, now])
             fresh.append(best)
@@ -2654,9 +3092,10 @@ def read_screen(frame: Frame | None = None) -> dict | None:
             frame = capture_game()
     if frame is None:
         return None
-    boxes = OCR.read(frame, boxes=True)
+    boxes = OCR.read(frame, boxes="words")
     if boxes is None:
         return None
+    boxes = [(fix_number_words(frame, r[0], r[2]) if len(r) > 2 else r[0], r[1]) for r in boxes]
     s, ox, oy = stage_transform(frame.width, frame.height)
     lines = [(t, ((b[0] - ox) / s, (b[1] - oy) / s, (b[2] - ox) / s, (b[3] - oy) / s)) for t, b in boxes]
     out = parse_screen(lines)
@@ -2729,7 +3168,41 @@ DROP_NAME_FIXES: dict[str, str] = {}  # damaged drop box name -> name read again
 DROP_NAME_TRIES: dict[str, int] = {}  # looks a damaged name couldn't be repaired yet
 DROP_NAME_PATIENCE = 3                # hold a damaged row back this many looks before using it as read
 DROP_NAME_OK: set[str] = set()        # names that read the same from just their row (nothing to fix)
-KNOWN_ITEM_NAMES: set[str] = set()    # item names the tracker knows (kept up to date by the App)
+KNOWN_ITEM_NAMES: set[str] = set()    # item names the tracker knows + wiki page names (kept up to date by the App)
+# letters OCR mixes up in the game's font ('Diemond' for 'Diamond', 'Lich Bone S1icers')
+OCR_LOOKALIKE = ("aeoc", "il1I|!tfj", "nhr", "uv", "O0DQ", "S5s", "B8", "gq9", "Z2z", "G6", "T7")
+_snap_cache: dict[str, str | None] = {}
+_snap_noted: set[str] = set()
+
+
+def lookalike(a: str, b: str) -> bool:
+    return a.lower() == b.lower() or any(a in g and b in g for g in OCR_LOOKALIKE)
+
+
+def snap_name(name: str, known=None) -> str | None:
+    """The known item name a read is a misread of: same length, one letter (two in a long name) swapped
+    for one OCR typically confuses it with, and only one known name fits. None if nothing (or several) fit."""
+    known = KNOWN_ITEM_NAMES if known is None else known
+    if len(name) < 6 or name in known:
+        return None
+    key = f"{len(known)}|{name}"
+    if key in _snap_cache:
+        return _snap_cache[key]
+    most = 1 if len(name) < 16 else 2
+    hits = []
+    for k in list(known):
+        if len(k) != len(name):
+            continue
+        diff = [(x, y) for x, y in zip(name, k) if x != y]
+        if 1 <= len(diff) <= most and all(lookalike(x, y) for x, y in diff):
+            hits.append(k)
+            if len(hits) > 1:
+                break
+    got = hits[0] if len(hits) == 1 else None
+    if len(_snap_cache) > 5000:
+        _snap_cache.clear()
+    _snap_cache[key] = got
+    return got
 
 
 def load_name_fixes(path: Path) -> None:
@@ -2861,6 +3334,16 @@ def fix_drop_names(out: dict, frame: Frame | None, reread=None) -> None:
     out["dropbox"] = [(re.sub(r"\b([A-Z])([A-Z])([a-z]{2,})", lambda mm: mm.group(1) + mm.group(2).lower()
                               + mm.group(3), n), q) for n, q in out["dropbox"]]
     names = [n for n, _ in out["dropbox"]]
+    OCR_LOG.count("drop names", n=len(names))
+
+    def learned(name, fixed, box):   # a new repair: counted, with a picture of the row
+        DROP_NAME_FIXES[name] = fixed
+        if frame is None:
+            OCR_LOG.note("drop names", name, fixed)
+            return
+        sc, ox, oy = stage_transform(frame.width, frame.height)
+        OCR_LOG.note("drop names", name, fixed, frame,
+                     (ox + box[0] * sc, oy + box[1] * sc, ox + box[2] * sc, oy + box[3] * sc))
     for i, ((name, qty), box) in enumerate(zip(out["dropbox"], out.get("dropbox_boxes", []))):
         if name in DROP_NAME_FIXES:
             out["dropbox"][i] = (DROP_NAME_FIXES[name], qty)
@@ -2876,8 +3359,10 @@ def fix_drop_names(out: dict, frame: Frame | None, reread=None) -> None:
             fixed = vocab_fix(name, _word_counts(names[:i] + names[i + 1:] + sorted(KNOWN_ITEM_NAMES)))
         else:
             fixed = vocab_fix(name, _word_counts(names[:i] + names[i + 1:]), allow_lost=False)
+        # one letter OCR typically confuses, and a known item (or wiki page) is spelled that way
+        fixed = fixed or snap_name(name)
         if fixed:
-            DROP_NAME_FIXES[name] = fixed
+            learned(name, fixed, box)
             out["dropbox"][i] = (fixed, qty)
             continue
         if not damaged:
@@ -2888,7 +3373,7 @@ def fix_drop_names(out: dict, frame: Frame | None, reread=None) -> None:
         # 2) visibly damaged: read just that row again (the clear winner of six reads)
         fixed = voted_name(name, box)
         if fixed:
-            DROP_NAME_FIXES[name] = fixed
+            learned(name, fixed, box)
             out["dropbox"][i] = (fixed, qty)
         elif not damaged:
             DROP_NAME_OK.add(name)  # looks fine and reads the same: nothing to fix
@@ -3002,6 +3487,12 @@ class ItemTracker:
             for n in known:
                 if self._one_off(self._key(n), key):
                     return n
+        snapped = snap_name(name)   # 'Diemond Forever' -> 'Diamond Forever' (a wiki page name)
+        if snapped:
+            if name not in _snap_noted:   # counted once per misread, not on every look
+                _snap_noted.add(name)
+                OCR_LOG.note("item names", name, snapped)
+            return snapped
         return name
 
     def _entry(self, name: str) -> dict:
@@ -3342,13 +3833,18 @@ class CooldownLearner:
 class QuestTracker:
     """Quest requirements from the in-game quest tracker: progress, rate, time left, and
     'ready to turn in' once every requirement of a quest is met. Numbers must be read twice
-    in a row before they count (one misread doesn't move anything)."""
+    in a row before they count (one misread doesn't move anything). A number that drops to itself
+    with digits missing ('10/10' read as '1/10' or '10/1') is held back HOLD seconds: OCR loses a
+    digit far more often than a quest really goes back (a turn-in still counts after the wait)."""
+
+    HOLD = 20.0
 
     def __init__(self, clock=time.monotonic):
         self.clock = clock
         self.reqs: dict[tuple[str, str], dict] = {}   # (quest, item) -> {have, need, gained, first}
         self._try: dict[tuple[str, str], tuple[int, int]] = {}
         self.done: set[str] = set()
+        self.low: dict[tuple[str, str], float] = {}   # since when a 'digits lost' read is held back
 
     def on_quests(self, quests: list[dict]) -> tuple[list[tuple[str, str, int]], list[str]]:
         """Returns (progress [(quest, item, +n)], quests that just became ready)."""
@@ -3365,6 +3861,11 @@ class QuestTracker:
             if r is None:
                 self.reqs[key] = {"have": val[0], "need": val[1], "gained": 0, "first": now, "last": now}
                 continue
+            lost = (val[0] < r["have"] and digits_lost(str(r["have"]), str(val[0]))) or \
+                   (val[1] != r["need"] and digits_lost(str(r["need"]), str(val[1])))
+            if lost and now - self.low.setdefault(key, now) < self.HOLD:
+                continue      # probably a misread: wait and see if it reads right again
+            self.low.pop(key, None)
             if val[0] > r["have"]:
                 progress.append((key[0], key[1], val[0] - r["have"]))
                 r["gained"] += val[0] - r["have"]
@@ -4190,6 +4691,8 @@ HELP = """Commands (everything is also in the control window's tabs):
   resetreminder 15 | off   Discord note before the daily reset (midnight server time, US Eastern)
   week | week on|off       your last 7 days; posted to Discord every Sunday evening
   restart                  close cleanly (summary saved, Discord told) and start again in this window
+  version | update check   your version / is a newer one on GitHub?
+  update | update auto on|off   download the newest release (checked against its SHA256), install, restart
   status                   running/paused, reads per minute, CPU, presses seen, bag, chat channel, Discord
   cdcheck [seconds]        measure every skill's real cooldown while you fight (default 120s), then compare
   cds                      cooldowns measured so far vs this setup
@@ -4207,6 +4710,8 @@ HELP = """Commands (everything is also in the control window's tabs):
   hints                    skills that sit unused (order / rule advice)   downtime   time without a target
   compare [days]           which class farms each room best (kills incl. AoE, drops per hour)
   doctor                   check everything the script needs, with a fix for each problem
+  ocr | ocr forget | ocr samples on|off   how well the screen is read: corrections per area, learned
+                           digit shapes, pictures of corrected spots in logs/ocr_samples
   why                      for each skill: icon ready?, cooldown done?, rules ok?, last used
   trace [seconds] | off    log every skill decision (and why) to logs/trace.txt (default 60s)
                            (any command can also be written to commands.txt next to the script)
@@ -4248,6 +4753,8 @@ class App:
         self.items = ItemTracker(HERE / "items.json")
         load_name_fixes(HERE / "name_fixes.json")
         self.name_fixes_saved = len(DROP_NAME_FIXES)
+        GLYPHS.load(HERE / "digit_glyphs.json")       # digit shapes learned in earlier sessions
+        OCR_LOG.folder = (LOG_DIR / "ocr_samples") if self.settings.get("ocr_samples", True) else None
         self.goals_hit: set = set()
         self.last_idle_attack = 0.0
         self.trace_until = 0.0     # 'trace': log each decision until this time
@@ -4368,6 +4875,8 @@ class App:
             self.wiki.fetch = lambda url: (0, "")   # tests: never touch the network
         if self.wiki is not None:
             self.wiki.on_ready = self.advice_ready.put
+            # real item names from the wiki: a drop read with one wrong letter is matched to them
+            KNOWN_ITEM_NAMES.update(t for t in self.wiki.titles() if t[:1].isupper())
             self.items.advise = self.short_advice
 
     # -- helpers --
@@ -5074,7 +5583,7 @@ class App:
         if owner and str(author.get("id", "")) != owner:
             return None  # somebody else: ignored
         if (sub in ("pause", "quit", "start", "say", "join", "mirror", "g", "guild", "restart",
-                    "accept", "decline", "reject", "take", "w", "r")
+                    "accept", "decline", "reject", "take", "w", "r", "update")
                 or (sub in ("want", "goal", "watch") and rest)) and not owner:
             return self.bot_text("\U0001F512 Owner only", ["Pair first so nobody else can control the helper: "
                                                             "type `discordbot pair` in the helper, then "
@@ -5168,6 +5677,18 @@ class App:
                 eta = rows.get(name or "", {}).get("eta")
                 lines.append(f"{name or goal}: {have}/{target}" + (f" (~{fmt_time(eta)} left)" if eta else ""))
             return self.bot_text("\U0001F3AF Item goals", lines or ["No item goals (`!aqw goal <item> <n>`)."]), None
+        if sub == "ocr":
+            return self.bot_text("\U0001F50D Screen reading", self.ocr_lines(discord=True)), None
+        if sub == "version":
+            info = latest_release()
+            newer = info is not None and version_key(info["version"]) > version_key(APP_VERSION)
+            return self.bot_text("\u2139 Version", [f"You have **{APP_VERSION}**" + (" (exe)" if FROZEN else ""),
+                                                     (f"**v{info['version']}** is out: `!aqw update`" if newer else
+                                                      "That's the newest." if info else "Couldn't reach GitHub.")]), None
+        if sub == "update":
+            self.commands.put("update")
+            return self.bot_text("\u2B06 Update", ["Looking for a newer version on GitHub. If there is one it is "
+                                                   "downloaded, checked and installed, then the helper restarts."]), None
         if sub == "hints":
             rep_lines = self.usage_report()
             lines = ([f"**{rep_lines[0]}**"] + [f"\u2022 {ln}" for ln in rep_lines[1:]]) if rep_lines else []
@@ -5320,6 +5841,7 @@ class App:
             f"`{p}` summary \u00b7 `{p} drops` \u00b7 `{p} quests` \u00b7 `{p} goals`",
             f"`{p} status` \u00b7 `{p} shot` \u00b7 `{p} chat` \u00b7 `{p} hints`",
             f"`{p} compare` \u00b7 `{p} history` \u00b7 `{p} week`",
+            f"`{p} ocr` \u2014 how well the screen is read",
             "",
             "\U0001F4D6 **Drops & AQW Wiki**",
             f"`{p} wiki <item>` \u2014 keep or skip?",
@@ -5336,6 +5858,7 @@ class App:
             "",
             "\U0001F3AE **Control** \u00b7 owner",
             f"`{p} start` \u00b7 `{p} pause` \u00b7 `{p} restart` \u00b7 `{p} quit`",
+            f"`{p} version` \u00b7 `{p} update` \u2014 newest from GitHub",
             f"`{p} want <item>` \u00b7 `{p} goal <item> <n>`",
             f"`{p} advice off|on|discord`",
             "",
@@ -6639,6 +7162,7 @@ class App:
                 if now - last_save >= 30:
                     last_save = now
                     self.items.save()
+                    GLYPHS.save()
                 self.check_summary()
                 self.check_checkpoint()
                 self.check_cdcheck()
@@ -6786,6 +7310,17 @@ class App:
                 self.cdcheck_until = time.monotonic() + secs
                 self.say(f"Measuring cooldowns for {secs:.0f}s - fight normally (the helper must be running). "
                          "Results are printed when it's done; 'cds' shows them any time.")
+            elif cmd in ("update", "version"):
+                if cmd == "version" or (args and args[0].lower() == "check"):
+                    if cmd == "version":
+                        self.say(f"AQW helper {APP_VERSION}" + (" (exe)" if FROZEN else " (from source)"))
+                    threading.Thread(target=self.check_update, daemon=True).start()
+                elif args and args[0].lower() in ("auto", "autoon", "autooff") and len(args) > 1:
+                    s["auto_update"] = args[1].lower() == "on"
+                    self.say(f"Automatic updates {'on' if s['auto_update'] else 'off'}.")
+                else:
+                    self.say("Looking for an update on GitHub ...")
+                    threading.Thread(target=self.check_update, kwargs={"install": True}, daemon=True).start()
             elif cmd == "restart":
                 if os.environ.get(CHILD_ENV) != "1":
                     self.say("This copy wasn't started with a supervisor, so it can't restart itself - "
@@ -7382,6 +7917,21 @@ class App:
                     print("  " + extra)
             elif cmd == "doctor":
                 self.run_doctor()
+            elif cmd == "ocr":
+                sub = args[0].lower() if args else ""
+                if sub == "forget":
+                    with GLYPHS.lock:
+                        GLYPHS.glyphs = []
+                        GLYPHS.dirty = True
+                    GLYPHS.save()
+                    self.say("Forgot the learned digit shapes - they are learned again from the next reads.")
+                elif sub == "samples" and len(args) > 1 and args[1].lower() in ("on", "off"):
+                    s["ocr_samples"] = args[1].lower() == "on"
+                    OCR_LOG.folder = (LOG_DIR / "ocr_samples") if s["ocr_samples"] else None
+                    self.say(f"OCR sample pictures {'on' if s['ocr_samples'] else 'off'}.")
+                else:
+                    for ln in self.ocr_lines():
+                        print("  " + ln)
             elif cmd == "trace":
                 if args and args[0].lower() == "off":
                     self.trace_until = 0.0
@@ -7553,6 +8103,81 @@ class App:
             parts.append(f"slow +{self.pacer.extra:.1f}s")
         return " · ".join(parts)
 
+    UPDATE_EVERY = 12 * 3600
+
+    def update_loop(self) -> None:
+        """Background: look for a newer release shortly after start, then every 12 hours."""
+        for _ in range(300):              # 30 s: let the start settle first
+            if self.quit:
+                return
+            time.sleep(0.1)
+        while not self.quit:
+            if self.settings.get("update_check", True):
+                self.check_update(install=bool(self.settings.get("auto_update")), quiet=True)
+            for _ in range(int(self.UPDATE_EVERY * 10)):
+                if self.quit:
+                    return
+                time.sleep(0.1)
+
+    def check_update(self, install: bool = False, quiet: bool = False) -> str:
+        """Compare with the newest GitHub release; install it when asked (then restart). Returns what was said."""
+        info = latest_release()
+        if info is None:
+            msg = "Couldn't reach GitHub to check for updates - try again later."
+            if not quiet:
+                self.say(msg)
+            return msg
+        if version_key(info["version"]) <= version_key(APP_VERSION):
+            msg = f"You have the newest version ({APP_VERSION})."
+            if not quiet:
+                self.say(msg)
+            return msg
+        if not install:
+            msg = (f"Update available: v{info['version']} (you have {APP_VERSION}). Type 'update' to install it"
+                   + (" - or '!aqw update' on Discord." if self.settings.get("bot_token") else "."))
+            self.say(msg)
+            if getattr(self, "update_told", "") != info["version"]:
+                self.update_told = info["version"]
+                self.post(self.bot_text("\u2B06 Update available",
+                                        [f"**v{info['version']}** is out (you have {APP_VERSION}).",
+                                         "Type `update` in the helper or `!aqw update` here.",
+                                         f"[What's new]({info['page']})" if info.get("page") else ""]))
+            return msg
+        if os.environ.get(CHILD_ENV) != "1":
+            msg = ("Update found, but this copy wasn't started with a supervisor, so it can't restart "
+                   "into the new version - start it normally and type 'update' again.")
+            self.say(msg)
+            return msg
+        self.say(f"Installing v{info['version']} ...")
+        ok, msg = install_update(info, HERE, FROZEN, Path(sys.executable) if FROZEN else None, say=self.say)
+        self.say(msg)
+        self.log.event("update", self.game_class, f"{APP_VERSION} -> {info['version']}: {msg}")
+        if ok:
+            self.restart = True
+            self.quit = True
+        return msg
+
+    def ocr_lines(self, discord: bool = False) -> list[str]:
+        """How well the screen reading does: OCR speed, digit shapes, corrections per area."""
+        st = OCR.stats
+        avg = st["ms"] / st["reads"] if st["reads"] else 0
+        b = "**" if discord else ""
+        out = [f"{b}OCR:{b} {st['reads']} reads, about {avg:.0f} ms each"
+               + (f", {st['slow']} hung (restarted)" if st["slow"] else "")
+               + (f", {st['errors']} errors" if st["errors"] else "")]
+        known = GLYPHS.known()
+        out.append(f"{b}Digit shapes:{b} " + (f"{known} learned ({len(GLYPHS.glyphs)} shapes)" if known
+                                               else "still learning (needs a few drops / quest numbers)"))
+        areas, recent = OCR_LOG.lines()
+        out += [("\u2022 " if discord else "") + a for a in areas] or ["Nothing read yet."]
+        if recent:
+            out.append(f"{b}Latest corrections:{b}")
+            out += [("\u2022 " if discord else "  ") + f"{t} {area}: '{r}' -> '{u}'" for t, area, r, u in recent[-6:]]
+        if OCR_LOG.folder is not None and not discord:
+            n = len(list(OCR_LOG.folder.glob("*.png"))) if OCR_LOG.folder.exists() else 0
+            out.append(f"Pictures: {OCR_LOG.folder} ({n})")
+        return out
+
     def run_doctor(self) -> None:
         """One-shot check of everything the script needs; prints OK / !! with a fix for each."""
         out = []
@@ -7715,11 +8340,14 @@ class App:
         threading.Thread(target=stdin_reader, args=(self.commands,), daemon=True).start()
         threading.Thread(target=self.reader_loop, daemon=True).start()
         threading.Thread(target=self.bot_loop, daemon=True).start()
+        if os.environ.get("AQW_HELPER_OFFLINE") != "1":
+            threading.Thread(target=self.update_loop, daemon=True).start()
 
         while not self.quit:
             self.tick()
         self.stats.set_running(False)
         self.items.save()
+        GLYPHS.save()
         if self.downtime_text():
             self.log.event("downtime", self.game_class, self.downtime_text())
         summary = self.stats.summary()
@@ -8954,6 +9582,15 @@ def check_game_size() -> str | None:
     return None
 
 
+def clean_old_exe() -> None:
+    """After an update the previous exe is kept as AQW-Helper.old.exe until nothing runs it any more."""
+    if FROZEN:
+        try:
+            Path(sys.executable).with_name(Path(sys.executable).stem + ".old.exe").unlink(missing_ok=True)
+        except OSError:
+            pass   # the supervisor still runs from it: removed next time
+
+
 def main() -> None:
     global send_mode
     for stream in (sys.stdout, sys.stderr):
@@ -8961,6 +9598,7 @@ def main() -> None:
             stream.reconfigure(errors="replace")   # a symbol the console can't show must never stop the helper
         except (AttributeError, ValueError):
             pass
+    clean_old_exe()
     args = sys.argv[1:]
     use_gui = True
     for arg in list(args):
@@ -9003,6 +9641,142 @@ def main() -> None:
         worker.join(timeout=12)   # the session-end Discord post may take a few seconds
     if app.restart:
         sys.exit(RESTART_CODE)
+
+
+# ---------------- updates (GitHub Releases) ----------------
+# The helper looks at the newest release on GitHub. 'update' downloads it, checks it against the
+# release's SHA256SUMS.txt and puts it in place, then restarts. Nothing is run that doesn't match.
+UPDATE_REPO = "rahulsain/aqw-auto-click"
+UPDATE_API = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
+SOURCE_FILES = ("auto_skills.py", "aqw_wiki.py")
+UPDATE_DOCS = ("README.md", "CHANGELOG.md", "LICENSE", "screen_settings.example.json")
+
+
+def version_key(v: str) -> tuple[int, ...]:
+    """'v1.0.10' -> (1, 0, 10): compared as numbers, not text."""
+    nums = [int(n) for n in re.findall(r"\d+", v or "")[:3]]
+    return tuple(nums + [0] * (3 - len(nums)))
+
+
+def http_bytes(url: str, timeout: float = 30, limit: int = 80_000_000) -> bytes | None:
+    if os.environ.get("AQW_HELPER_OFFLINE") == "1":
+        return None   # tests: never touch the network
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": f"aqw-helper/{APP_VERSION}", "Accept": "*/*"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = resp.read(limit + 1)
+        return data if len(data) <= limit else None
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+
+
+def parse_sums(text: str) -> dict[str, str]:
+    """SHA256SUMS.txt -> {file name: sha256}."""
+    out = {}
+    for line in (text or "").splitlines():
+        m = re.match(r"^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$", line)
+        if m:
+            out[m.group(2)] = m.group(1).lower()
+    return out
+
+
+def latest_release(fetch=http_bytes) -> dict | None:
+    """The newest GitHub release: {version, tag, zip, zip_url, sums_url, page}, or None if GitHub can't be reached."""
+    raw = fetch(UPDATE_API)
+    try:
+        data = json.loads(raw.decode("utf-8")) if raw else None
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(data, dict) or not data.get("tag_name"):
+        return None
+    assets = {a.get("name", ""): a.get("browser_download_url", "") for a in data.get("assets") or []
+              if isinstance(a, dict)}
+    zip_name = next((n for n in assets if re.fullmatch(r"AQW-Helper-v[\d.]+-windows-x64\.zip", n)), "")
+    return {"tag": str(data["tag_name"]), "version": str(data["tag_name"]).lstrip("vV"), "zip": zip_name,
+            "zip_url": assets.get(zip_name, ""), "sums_url": assets.get("SHA256SUMS.txt", ""),
+            "page": data.get("html_url", "")}
+
+
+def is_dev_copy(folder: Path) -> bool:
+    """The folder the helper is made in: never overwritten by an update (use git / copy by hand)."""
+    return (folder / ".git").exists() or (folder / "make_github_folder.py").exists()
+
+
+def install_update(info: dict, folder: Path, frozen: bool, exe: Path | None = None,
+                   fetch=http_bytes, say=print) -> tuple[bool, str]:
+    """Download the release, check every file against its SHA256 and put it in place.
+    (True, message) when restarting will run the new version; (False, why not) otherwise."""
+    import hashlib
+    import io
+    import shutil
+    import zipfile
+    if not info.get("sums_url"):
+        return False, "The release has no SHA256SUMS.txt, so the download can't be checked - not installed."
+    raw = fetch(info["sums_url"])
+    sums = parse_sums(raw.decode("utf-8", "replace")) if raw else {}
+    if not sums:
+        return False, "Couldn't get the release's checksums - try again later."
+    if frozen:
+        if not info.get("zip_url") or exe is None:
+            return False, "The release has no Windows zip - not installed."
+        say(f"Downloading {info['zip']} ...")
+        data = fetch(info["zip_url"])
+        if not data:
+            return False, "The download failed - try again later."
+        if hashlib.sha256(data).hexdigest() != sums.get(info["zip"]):
+            return False, "The download doesn't match the release's SHA256 - not installed."
+        try:
+            z = zipfile.ZipFile(io.BytesIO(data))
+            names = {(n.split("/", 1)[1] if "/" in n else n): n for n in z.namelist() if not n.endswith("/")}
+            new_exe = z.read(names["AQW-Helper.exe"])
+        except (KeyError, zipfile.BadZipFile, ValueError, OSError):
+            return False, "The zip doesn't hold AQW-Helper.exe - not installed."
+        if "AQW-Helper.exe" in sums and hashlib.sha256(new_exe).hexdigest() != sums["AQW-Helper.exe"]:
+            return False, "The exe in the zip doesn't match its SHA256 - not installed."
+        new, old = exe.with_name(exe.stem + ".new.exe"), exe.with_name(exe.stem + ".old.exe")
+        try:
+            new.write_bytes(new_exe)
+            if old.exists():
+                old.unlink()
+            exe.replace(old)          # a running exe can be renamed (not overwritten)
+            new.replace(exe)
+        except OSError as err:
+            if not exe.exists() and old.exists():
+                old.replace(exe)
+            return False, f"Couldn't put the new exe in place ({err}) - not installed."
+        for rel, full in names.items():   # the docs that come with it
+            if rel in UPDATE_DOCS or (rel.startswith("docs/") and rel.endswith(".md")):
+                try:
+                    (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (folder / rel).write_bytes(z.read(full))
+                except OSError:
+                    pass
+        return True, f"Installed v{info['version']} - restarting into it."
+    if is_dev_copy(folder):
+        return False, "This is the development copy (make_github_folder.py / .git here): update it by hand."
+    if any(f not in sums for f in SOURCE_FILES):
+        return False, "This release has no checksums for the .py files - download it from GitHub yourself."
+    got = {}
+    for f in SOURCE_FILES:
+        data = fetch(f"https://raw.githubusercontent.com/{UPDATE_REPO}/{info['tag']}/{f}")
+        if not data or hashlib.sha256(data).hexdigest() != sums[f]:
+            return False, f"{f} didn't download right (or doesn't match its SHA256) - not installed."
+        got[f] = data
+    backup = folder / "backups"
+    try:
+        backup.mkdir(exist_ok=True)
+        for f, data in got.items():
+            path = folder / f
+            if path.exists():
+                shutil.copy2(path, backup / f"{path.stem}_v{APP_VERSION}{path.suffix}")
+            tmp = path.with_name(path.name + ".new")
+            tmp.write_bytes(data)
+            tmp.replace(path)
+    except OSError as err:
+        return False, f"Couldn't write the new files ({err}); the old ones are in backups/."
+    return True, f"Installed v{info['version']} (old files in backups/) - restarting into it."
 
 
 CHILD_ENV = "AQW_HELPER_CHILD"

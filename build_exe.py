@@ -100,7 +100,8 @@ def main() -> int:
                 z.write(f, top + "docs/" + f.name)
         shutil.copy2(exe, out / f"{NAME}.exe")
         sums = []
-        for f in (zip_path, out / f"{NAME}.exe"):
+        # the .py files too: a copy run from source updates itself only with files that match these
+        for f in (zip_path, out / f"{NAME}.exe", HERE / "auto_skills.py", HERE / "aqw_wiki.py"):
             sums.append(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}")
         (out / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="utf-8")
         mb = zip_path.stat().st_size / 1e6

@@ -28,6 +28,9 @@ It ships two ways: as Python source (`python auto_skills.py LR bg`) and as `AQW-
    (`bot_owner`). Read-only commands may answer anyone in the channel when no owner is set.
 5. **Secrets.** `screen_settings.json` holds the webhook URL and bot token. Never print, log, copy or
    commit it. Only `screen_settings.example.json` (generated from `DEFAULT_SETTINGS`) is in the repo.
+   The update check only ever downloads this repo's own GitHub release files, and installs nothing
+   that doesn't match the release's `SHA256SUMS.txt`. Never weaken that check; never overwrite the
+   development copy (`is_dev_copy`).
 6. **Standard library only** for the helper itself (Python 3.12+, tested on 3.14). PyInstaller is a
    build-time tool only. Windows only (ctypes Win32 + PowerShell WinRT OCR).
 7. **Discord text must read well on a phone**: short lines (tests check ≤ 70 characters in help),
@@ -46,8 +49,8 @@ It ships two ways: as Python source (`python auto_skills.py LR bg`) and as `AQW-
 | `CHANGELOG.md` | Release notes, newest first. Bump `APP_VERSION` in `auto_skills.py` with it. |
 
 Files the helper writes next to itself (or next to the .exe), never committed: `screen_settings.json`,
-`skill_profiles.json`, `items.json`, `name_fixes.json`, `wiki_cache.json`, `discord_reacts.json`,
-`commands.txt`, `logs/`.
+`skill_profiles.json`, `items.json`, `name_fixes.json`, `digit_glyphs.json`, `wiki_cache.json`,
+`discord_reacts.json`, `commands.txt`, `logs/` (with `logs/ocr_samples/`), `AQW-Helper.old.exe`.
 
 ## How `auto_skills.py` is laid out (top to bottom)
 
@@ -60,11 +63,23 @@ Files the helper writes next to itself (or next to the .exe), never committed: `
   `stage_transform(w, h)` → `(scale, offset_x, offset_y)`. Use stage coordinates for new screen features.
 - **Bars and skill bar**: `BarReader`, `SkillBar` (HP/MP %, cooldown overlays).
 - **Engine**: `Engine` picks the next skill (priority / rotation / recorded modes, rules like `hp>30`).
-- **OCR**: `OcrWorker` keeps one PowerShell process using `Windows.Media.Ocr` (English first).
+- **OCR**: `OcrWorker` keeps one PowerShell process using `Windows.Media.Ocr` (English first), with a
+  watchdog (`TIMEOUT`: a hung read kills the process; the next read starts a fresh one).
+  `OCR.read(img, boxes="words")` also returns word boxes.
+  - **Numbers by shape**: `fix_number_words` re-reads every number word (`number_text`) with
+    `GlyphReader` (`GLYPHS`, saved to `digit_glyphs.json`): `glyph_cuts` splits light marks at empty
+    columns into 8x12 grey grids; shapes are learned from OCR's reads and a character is trusted after
+    `CONFIRM` different contexts. A number is replaced only when every mark matches clearly (`SURE`, `GAP`).
+  - **Corrections log**: `OCR_LOG` (`OcrLog`) counts reads / corrections per area and saves small pictures
+    to `logs/ocr_samples/`; shown by `ocr` / `!aqw ocr`. Call `OCR_LOG.note(area, read, used, frame, box)`
+    when a new reader corrects something, so it can be measured.
+  - **Names**: `snap_name` matches a read with one lookalike letter (`OCR_LOOKALIKE`) to `KNOWN_ITEM_NAMES`
+    (your items + wiki page titles).
   `read_screen(frame)` OCRs the frame once and returns a dict (`parse_screen`): drops, drop box rows,
   quests, gold/xp, cooldown numbers, chat (`read_chat`, colour masks per channel), room
   (`read_room_label`, the "N player(s) in room-1" label bottom right).
-- **Chat**: `chat_messages` → `{chan, who, text, server, via}`; misread fixes in `fix_chat_text`,
+- **Chat**: `chat_rows_image` pulls the masked rows apart before OCR;
+  `chat_messages` → `{chan, who, text, server, via}`; misread fixes in `fix_chat_text`,
   `fix_chat_name`, `remember_chat_names`; `ChatMirror` decides which lines are new (a line must read the
   same twice).
 - **Trackers**: `ItemTracker` (drops, drop box, inventory/bank counts, goals), `QuestTracker`,
@@ -82,6 +97,9 @@ Files the helper writes next to itself (or next to the .exe), never committed: `
   - Schedules: `check_schedule` (daily reset reminder in US Eastern server time, Sunday weekly report).
 - **Control window**: `run_gui` (tkinter). It must never take input meant for the game: it hands focus
   back on open, ignores space/Enter on buttons, and ignores the Start button for 2 s after opening.
+- **Updates**: `latest_release` (GitHub API), `install_update` (zip + exe or the `.py` files, each checked
+  against `SHA256SUMS.txt`), `App.check_update` / `update_loop` (start + every 12 h). `build_exe.py` writes
+  the `.py` hashes into `SHA256SUMS.txt` too.
 - **Startup**: `main()` (agreement → `App` → GUI), `supervise()` restarts the child on exit code 75
   (`restart` command), `child_command()` handles script vs exe, `hold_window()` keeps an exe console open
   after an error.

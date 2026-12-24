@@ -3,6 +3,7 @@ screen_settings.json
 skill_profiles.json
 items.json
 name_fixes.json
+digit_glyphs.json
 wiki_cache.json
 wiki_cache.tmp
 discord_reacts.json
@@ -20,3 +21,5 @@ release/
 build/
 dist/
 *.spec
+*.old.exe
+*.new.exe
