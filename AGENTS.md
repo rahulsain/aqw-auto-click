@@ -71,6 +71,14 @@ Files the helper writes next to itself (or next to the .exe), never committed: `
   (after two equal reads, `unknown_class`) via the `_classsetup` command: `generic_profile` (priority 5 4 3 2,
   `GENERIC_CDS`), named by `new_setup_name`, remembered by the profile's `class_name` and found again by
   `setup_for_class_name` (the setup in use is checked first so a user's variant isn't switched away from).
+- **Skill info boxes**: hovering a skill icon makes the game show a white box bottom right.
+  `hover_skill_tips` (real cursor, game in front, mouse / window put back; refuses when
+  `AQW_HELPER_OFFLINE=1` so tests never move the mouse) → `find_tip_box` / `read_skill_tip` →
+  `parse_skill_tip` (name, mana, cd, hp_cost, targets, tags from `TIP_TAGS`) → `plan_skills` (order,
+  rules, cooldowns, notes). `App.read_skills` / `apply_skill_plan` save `skill_info` and `skill_plan`
+  in the setup; `plan_is_ours` decides whether an order may be replaced (a made setup still on
+  `GENERIC_ORDER` or its last plan). A made setup without `skill_info` queues `_skillsauto` from
+  `App.select` (once a session, `skills_tried`; setting `skills_auto`).
 - **Setup check**: `doctor_lines()` → (summary, lines starting `OK` / `!!` (with `  ->  fix`) / `..`);
   `run_doctor` prints it and opens the window (`check` / `doctor`); `_firstcheck` runs it once per install
   (`setup_checked`) from `reader_loop` once the class was read; `!aqw check` asks the main loop

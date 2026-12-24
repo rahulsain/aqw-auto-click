@@ -39,6 +39,7 @@
  "auto_update": false,
  "cd_fix_done": false,
  "setup_checked": "",
+ "skills_auto": true,
  "item_goals": {},
  "webhook": "",
  "discord_ping": "",

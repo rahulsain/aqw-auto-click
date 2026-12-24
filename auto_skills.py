@@ -82,7 +82,7 @@ WINDOW_TITLE_CONTAINS = "AQWorlds"  # the game window's title contains this
 #             working when another window is in front (don't MINIMIZE the game)
 #   "bgchar"- like "bg" but also posts a character message, for games that need it
 SEND_MODE = "focus"
-APP_VERSION = "1.1.3"
+APP_VERSION = "1.1.4"
 FROZEN = bool(getattr(sys, "frozen", False))   # running as AQW-Helper.exe (PyInstaller), not as a script
 # Your files (settings, profiles, items, logs, wiki cache) live next to the script - or next to the .exe
 HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -298,6 +298,113 @@ def generic_profile(class_name: str) -> dict:
     p = _profile(GENERIC_ORDER, cooldowns=GENERIC_CDS, mode="priority")
     p["class_name"] = class_name
     return p
+
+
+# ---------------- skill info boxes (hover a skill icon: the game shows a white box bottom right) ----------------
+TIP_COST_RE = re.compile(r"(\d+)\s*mana", re.I)
+TIP_CD_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*s(?:ec|econds?)?\.?\s*cool\s*down", re.I)
+TIP_TARGETS_RE = re.compile(r"(\d+)\s*targets?\b", re.I)
+TIP_TAGS = {   # what a skill does, from the words of its description
+    "damage": r"deals? [^.]*damage|damage to|\battack\b",
+    "heal": r"\bheal(s|ing|ed)?\b|restor\w*[^.]*\b(hp|health)\b|regenerat\w*[^.]*\b(hp|health)\b",
+    "mana": r"(restor|gain|regain|recover|refill)\w*[^.]*\bmana\b|mana regen",
+    "buff": r"increas\w* your|your [^.]*(increased|boosted)|empower|\bhaste\b|critical|bonus",
+    "defense": r"dodge|damage taken|shield|immun|absorb|reduc\w* (incoming|the damage you)",
+    "debuff": r"\bstun|\bslow|(decreas|reduc)\w* (their|its|the target|enemy|your target)",
+    "dot": r"over time|toxin|poison|bleed|\bburn|ignite",
+    # makes the target take more damage for a while: worth pressing before the other skills
+    "amp": r"increas\w* the (damage|dot|dots)\b[^.]*\b(they|it|the target|your target) takes?|"
+           r"(damage|dot) (they|the target) takes? (is )?increas",
+}
+TIP_HPCOST_RE = re.compile(r"cost\w*\s+(\d+)%\s+of\s+your\s+(?:max(?:imum)?\s+)?(?:hp|health)", re.I)
+
+
+def parse_skill_tip(lines: list[str]) -> dict | None:
+    """The info box's lines -> {'name', 'mana', 'cd', 'kind', 'targets', 'text', 'tags'} (None if it
+    isn't a skill box: no name or no 'N mana' / 'N sec cooldown' line)."""
+    lines = [" ".join(str(x).split()) for x in lines if str(x).strip()]
+    head = next((i for i, ln in enumerate(lines) if TIP_COST_RE.search(ln) or TIP_CD_RE.search(ln)), None)
+    if head is None or head == 0:
+        return None
+    cost, cd = TIP_COST_RE.search(lines[head]), TIP_CD_RE.search(lines[head])
+    rest = lines[head + 1:]
+    kind = rest[0] if rest and rest[0].lower() in ("physical", "magical", "true", "true damage") else ""
+    text = " ".join(rest[1:] if kind else rest)
+    low = text.lower()
+    tm = TIP_TARGETS_RE.search(low)
+    targets = int(tm.group(1)) if tm else (9 if re.search(r"all (nearby )?(targets|enemies)", low) else
+                                           (1 if "damage" in low else 0))
+    hp_cost = TIP_HPCOST_RE.search(text)
+    return {"name": lines[head - 1], "mana": int(cost.group(1)) if cost else 0,
+            "cd": float(cd.group(1).replace(",", ".")) if cd else None, "kind": kind, "targets": targets,
+            "hp_cost": int(hp_cost.group(1)) if hp_cost else 0,
+            "text": text, "tags": [t for t, rx in TIP_TAGS.items() if re.search(rx, low)]}
+
+
+def skill_role(info: dict) -> str:
+    """heal / mana (used only when low), buff (no damage: keep it up), or damage."""
+    tags = info.get("tags", [])
+    if "damage" in tags:
+        return "damage"
+    if "heal" in tags:
+        return "heal"
+    if "mana" in tags:
+        return "mana"
+    return "buff" if tags else "damage"
+
+
+def plan_skills(infos: dict[str, dict]) -> tuple[list[str], dict[str, list[str]], dict[str, float], list[str]]:
+    """Skill info boxes (key -> parse_skill_tip) -> (priority order, rules, cooldowns, notes).
+    Buffs first (kept up whenever ready), then skills that make the target take more damage, then ones
+    that leave damage over time, then the rest - more targets, then longer cooldown first; 1 last. A heal
+    only below 70% HP, a mana skill only below 50% MP; a skill that costs mana only when there is enough
+    (pressing it without would be lost); one that costs HP only while HP is well above that.
+    Slot 6 (an item) is only noted."""
+    order_keys = [k for k in ("2", "3", "4", "5") if k in infos]
+    role = {k: skill_role(infos[k]) for k in order_keys}
+
+    def rank(k: str) -> int:
+        tags = infos[k].get("tags", [])
+        if role[k] != "damage":
+            return {"heal": 0, "mana": 1, "buff": 2}[role[k]]
+        return 3 if "amp" in tags else (4 if "dot" in tags else 5)
+    order = sorted(order_keys, key=lambda k: (rank(k), -min(infos[k].get("targets", 1), 3),
+                                              -(infos[k].get("cd") or 0), k))
+    order.append("1")
+    rules: dict[str, list[str]] = {}
+    for k in order_keys:
+        r = []
+        if role[k] == "heal":
+            r.append("hp<70")
+        elif role[k] == "mana":
+            r.append("mp<50")
+        mana = int(infos[k].get("mana") or 0)
+        if mana >= 10 and role[k] != "mana":
+            r.append(f"mp>{min(95, mana - 1)}")
+        hp_cost = int(infos[k].get("hp_cost") or 0)
+        if hp_cost:
+            r.append(f"hp>{min(90, max(40, 2 * hp_cost + 10))}")   # never spend HP you can't afford
+        if r:
+            rules[k] = r
+    cds = {k: float(i["cd"]) for k, i in infos.items() if k in "12345" and i.get("cd")}
+    notes = []
+    six = infos.get("6")
+    if six and "heal" in six.get("tags", []):
+        notes.append(f"slot 6 ({six['name']}) heals: 'potion 6 40' uses it below 40% HP")
+    elif six and "mana" in six.get("tags", []):
+        notes.append(f"slot 6 ({six['name']}) gives mana: 'mppotion 6 25' uses it below 25% MP")
+    return order, rules, cds, notes
+
+
+def skill_tip_line(key: str, info: dict, rules: list[str] | None = None) -> str:
+    """'2 Venom Fangs: 6 mana, 6s, 1 target - damage, dot, defense'"""
+    bits = [f"{info.get('mana', 0)} mana"] + ([f"{info['cd']:g}s"] if info.get("cd") else [])
+    if info.get("hp_cost"):
+        bits.append(f"costs {info['hp_cost']}% HP")
+    if info.get("targets", 0) > 1:
+        bits.append("all targets" if info["targets"] >= 9 else f"{info['targets']} targets")
+    tags = ", ".join(info.get("tags", [])) or "?"
+    return f"{key} {info.get('name', '?')}: {', '.join(bits)} - {tags}" + (f"  [{' '.join(rules)}]" if rules else "")
 
 
 # ---------------- Windows API ----------------
@@ -603,6 +710,62 @@ def _mouse_click() -> None:
         time.sleep(0.06)
 
 
+TIP_WAIT = 0.6   # seconds the game takes to show a skill's info box after the mouse arrives
+
+
+def hover_skill_tips(keys=("1", "2", "3", "4", "5", "6")) -> "dict[str, list[str] | None] | str":
+    """Point the mouse at each skill icon and read its info box -> {key: lines or None}, or a problem.
+    The game comes to the front for a few seconds (the box only shows for the real mouse); the mouse
+    and the window you had in front are put back. Nothing is clicked."""
+    if os.environ.get("AQW_HELPER_OFFLINE") == "1":
+        return "offline (tests never move the mouse)"
+    hwnd = find_game_window()
+    if not hwnd:
+        return "the game window isn't open"
+    if user32.IsIconic(hwnd):
+        return "the game is minimized"
+    prev = user32.GetForegroundWindow()
+    old = wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(old))
+    out: dict[str, list[str] | None] = {}
+    with KEY_LOCK:
+        if not _bring_forward(hwnd):
+            return "Windows wouldn't bring the game to the front"
+        try:
+            frame = capture_game()
+            if frame is None:
+                return "can't take a picture of the game"
+            names: dict[str, str] = {}
+
+            def read_one(key: str, tries: int) -> list[str] | None:
+                user32.SetCursorPos(*_stage_to_screen(hwnd, frame, SKILL_SLOTS[key], SKILL_Y))
+                time.sleep(TIP_WAIT)
+                for _ in range(tries):
+                    shot = capture_game()
+                    lines = read_skill_tip(shot) if shot is not None else None
+                    info = parse_skill_tip(lines or [])
+                    # a box with another slot's name is still the last one (this slot has none yet)
+                    if info and info["name"] not in (n for k, n in names.items() if k != key):
+                        names[key] = info["name"]
+                        return lines
+                    time.sleep(0.3)
+                return None
+            for key in keys:
+                out[key] = read_one(key, 3)
+            missing = [k for k in keys if not out.get(k)]
+            if missing:
+                # right after a class change the skill bar may still be loading: move off it, wait, try again
+                user32.SetCursorPos(*_stage_to_screen(hwnd, frame, 480, 300))
+                time.sleep(1.2)
+                for key in missing:
+                    out[key] = read_one(key, 6)
+        finally:
+            user32.SetCursorPos(old.x, old.y)
+            if prev and prev != hwnd and user32.IsWindow(prev):
+                _bring_forward(prev)
+    return out
+
+
 def drop_row_match(target: str, name: str) -> bool:
     t, n = ItemTracker._key(target), ItemTracker._key(name)
     return bool(t) and (t == n or t in n or item_matches(target, name))
@@ -792,6 +955,8 @@ DEFAULT_SETTINGS = {"layout": "auto", "bars": {}, "tol": 60, "potion_key": "", "
                     "auto_update": False,      # install a newer helper by itself at start (else: type 'update')
                     "cd_fix_done": False,      # set once the cooldowns raised by older versions were put back
                     "setup_checked": "",       # when the setup check ran by itself on the first start (once)
+                    "skills_auto": True,       # a class without a built-in setup: read its skill info boxes by
+                                               # itself (mouse over each icon, ~5s) and decide order/rules from them
                     "item_goals": {},          # {"Bonecastle Token": 50}
                     "webhook": "",             # Discord webhook URL for alerts
                     "discord_ping": "",        # who each Discord alert pings: role id, @here, @everyone, user:<id>
@@ -2215,6 +2380,56 @@ def read_name_text(frame: Frame | None = None) -> str | None:
     text = read_stage_text(NAME_TEXT_BOX, frame)
     text = " ".join((text or "").split())
     return text if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _'.-]{1,24}", text) else None
+
+
+SKILL_TIP_AREA = (600, 40, 958, 494)   # stage area where the white skill info box appears (bottom right)
+
+
+def find_tip_box(frame: Frame) -> tuple[int, int, int, int] | None:
+    """Stage box of the white skill info box, or None. Found as the widest block of white columns, then
+    the rows inside it that are mostly white (text lines leave plenty of white around them)."""
+    s, ox, oy = stage_transform(frame.width, frame.height)
+    X1, Y1, X2, Y2 = SKILL_TIP_AREA
+
+    def white(X: int, Y: int) -> bool:
+        r, g, b = frame.pixel(int(ox + (X + 0.5) * s), int(oy + (Y + 0.5) * s))
+        return r >= 232 and g >= 232 and b >= 232
+    grid = [[white(X, Y) for X in range(X1, X2)] for Y in range(Y1, Y2)]
+
+    def longest(flags: list[bool], gap: int) -> tuple[int, int] | None:
+        best, start, last = None, None, None
+        for i, f in enumerate(flags + [False] * (gap + 1)):
+            if f:
+                start = i if start is None or i - last > gap + 1 else start
+                last = i
+            elif start is not None and i - last > gap:
+                if best is None or last - start > best[1] - best[0]:
+                    best = (start, last)
+                start = None
+        return best
+    cols = [sum(row[i] for row in grid) >= 30 for i in range(X2 - X1)]
+    xr = longest(cols, 2)
+    if xr is None or xr[1] - xr[0] < 90:
+        return None
+    width = xr[1] - xr[0] + 1
+    rows = [sum(row[xr[0]:xr[1] + 1]) >= 0.55 * width for row in grid]
+    yr = longest(rows, 4)
+    if yr is None or yr[1] - yr[0] < 20:
+        return None
+    return X1 + xr[0], Y1 + yr[0], X1 + xr[1] + 1, Y1 + yr[1] + 1
+
+
+def read_skill_tip(frame: Frame) -> list[str] | None:
+    """The text lines of the skill info box on screen (None if there's no box)."""
+    box = find_tip_box(frame)
+    if box is None:
+        return None
+    s, ox, oy = stage_transform(frame.width, frame.height)
+    x1, y1 = int(ox + box[0] * s), int(oy + box[1] * s)
+    x2, y2 = int(ox + box[2] * s), int(oy + box[3] * s)
+    img = crop_scaled(frame, x1, y1, x2, y2, 1 if s >= 1.5 else 2)
+    lines = OCR.read(img, boxes=True)
+    return [ln[0] for ln in lines] if lines else None
 
 
 # ---------------- what OCR had to correct (the `ocr` command, logs/ocr_samples) ----------------
@@ -4844,7 +5059,9 @@ QUICK_START = """Quick start (all you need to play):
   F8                       start / pause pressing skills (F9 quits)
   check                    is everything working? one line per part, with a fix for each problem
   class NAME | list        pick a setup by hand (it follows your in-game class by itself)
-  autotune                 fight yourself for a minute: it builds the order + real cooldowns for your class
+  skills read              reads each skill's info box in the game: real cooldowns + when to press each
+                           (a class without a built-in setup does this by itself)
+  autotune                 or fight yourself for a minute: it builds the order from how you play
 Everything below is optional."""
 
 HELP = QUICK_START + """
@@ -4861,6 +5078,8 @@ Commands (everything is also in the control window's tabs):
   if 5 mp>50 thp>30 | if 3 after4 | if 2 every30 | if 5 once | if 3 clear | if clear
   if 5 cycle8 (after 8 other skill presses)  | if 5 since4>15 (15s+ after skill 4)
   guide | guide reset      show the class guide note / reset this class to the guide order
+  skills | skills read | skills apply | skills auto on|off   what each skill does (from its info box in
+                           the game: mana, real cooldown, HP cost, targets) and the order / rules decided from it
   smart on|off | smartgap 0.5     press as soon as the skill bar shows a skill ready
   autotune [seconds]       watch you play, then build the order + real cooldowns for this class
   rec [seconds] | stop     record your rotation for replay
@@ -5044,6 +5263,7 @@ class App:
         self.class_text = ""
         self.unknown_class = ""                # class without a setup, read once, waiting for a second read
         self.check_asks: queue.Queue = queue.Queue()   # '!aqw check' waiting for the main loop
+        self.skills_tried: set[str] = set()    # made setups whose skills were read (or tried) this session
         self.name_try = ""                     # character name read once from the game, waiting for a second read
         self.export_code = ""
         # target / kill tracking
@@ -5396,6 +5616,12 @@ class App:
         self.cd_learner.reset()
         self.press_recent.clear()
         self.log.event("class", self.game_class)
+        p = self.profiles.get(name, {})
+        partly = p.get("skill_info") and not all(k in p["skill_info"] for k in "2345")
+        if (p.get("class_name") and (not p.get("skill_info") or partly) and self.settings.get("skills_auto", True)
+                and name not in self.skills_tried):
+            self.skills_tried.add(name)   # once a session: a failed read isn't retried over and over
+            self.commands.put("_skillsauto")
 
     def set_running(self, value: bool, reason: str = "") -> None:
         self.running = value
@@ -5982,7 +6208,7 @@ class App:
             return None  # somebody else: ignored
         if (sub in ("pause", "quit", "start", "say", "join", "mirror", "g", "guild", "restart",
                     "accept", "decline", "reject", "take", "w", "r", "update")
-                or (sub in ("want", "goal", "watch", "ocr") and rest)) and not owner:
+                or (sub in ("want", "goal", "watch", "ocr", "skills") and rest)) and not owner:
             return self.bot_text("\U0001F512 Owner only", ["Pair first so nobody else can control the helper: "
                                                             "type `discordbot pair` in the helper, then "
                                                             "`!aqw pair` here."]), None
@@ -6081,6 +6307,12 @@ class App:
                 return self.bot_text("\U0001F50D Screen reading", ["Forgetting the digit shapes behind the "
                                                                     "last number fix."]), None
             return self.bot_text("\U0001F50D Screen reading", self.ocr_lines(discord=True)), None
+        if sub == "skills":
+            if rest and rest[0].lower() in ("read", "learn"):
+                self.commands.put("skills read")
+                return self.bot_text("\U0001F9E0 Skills", ["Reading each skill's info box in the game "
+                                                           "(the mouse moves over the skill bar for ~5s)."]), None
+            return self.bot_text(f"\U0001F9E0 Skills \u00b7 {self.engine.name}", self.skills_lines(discord=True)), None
         if sub in ("check", "doctor"):
             # run on the main loop (it reads the bars and skill bar, which the main loop also uses)
             ask = {"done": threading.Event()}
@@ -6252,6 +6484,8 @@ class App:
             f"`{p} status` \u00b7 `{p} shot` \u00b7 `{p} chat` \u00b7 `{p} hints`",
             f"`{p} compare` \u00b7 `{p} history` \u00b7 `{p} week`",
             f"`{p} check` \u2014 is everything working?",
+            f"`{p} skills` \u2014 what each skill does, the order",
+            f"`{p} skills read` \u2014 read them again (owner)",
             f"`{p} ocr` \u2014 how well the screen is read",
             f"`{p} ocr undo` \u2014 forget a wrong number fix (owner)",
             "",
@@ -7734,7 +7968,8 @@ class App:
                 defaults = default_profiles()
                 base = self.engine.name if self.engine.name in defaults else self.p.get("class")
                 note = CLASS_NOTES.get(self.p.get("class") or "", (
-                    f"no built-in guide for {self.p['class_name']} - 'autotune' builds an order from your own play"
+                    f"no built-in guide for {self.p['class_name']} - 'skills read' decides from what each skill "
+                    "does, 'autotune' from your own play"
                     if self.p.get("class_name") else "no guide note for this profile"))
                 if args and args[0].lower() == "reset":
                     if base not in defaults:
@@ -7839,12 +8074,37 @@ class App:
                     save_profiles(self.profiles, quiet=True)
                     self.log.event("class_setup", have, class_name)
                     self.say(f"No built-in setup for {class_name}: made setup {have}. It presses ready skills, "
-                             "5 first, then 4 3 2, using the skill bar.")
-                    self.say("  For a better order: type 'autotune' and fight yourself for a minute, "
-                             "or set one with 'rot 4 2 3 5 1'.")
+                             "5 first, then 4 3 2, using the skill bar"
+                             + (" - until your skills are read (next)." if s.get("skills_auto", True) else "."))
+                    if not s.get("skills_auto", True):
+                        self.say("  For a better order: 'skills read' reads what each skill does, "
+                                 "or 'autotune' watches you fight for a minute.")
                     self.sound("class")
                 self.select(have)
                 self.show()
+            elif cmd == "_skillsauto":
+                # a made setup whose skills were never read: read them now and decide by itself
+                info = self.p.get("skill_info") or {}
+                if self.p.get("class_name") and not all(k in info for k in "2345") and s.get("skills_auto", True):
+                    self.say("Reading your skills: the mouse goes over each skill icon for about 5 seconds "
+                             "(nothing is clicked).")
+                    self.read_skills(apply=self.plan_is_ours())
+            elif cmd == "skills":
+                sub = args[0].lower() if args else ""
+                if sub in ("read", "learn"):
+                    self.read_skills(apply=self.plan_is_ours() or (len(args) > 1 and args[1].lower() == "apply"))
+                elif sub == "apply":
+                    infos = self.p.get("skill_info")
+                    if not infos:
+                        raise ValueError("no skill info yet - type 'skills read' first")
+                    self.apply_skill_plan(infos)
+                elif sub == "auto" and len(args) > 1 and args[1].lower() in on_off:
+                    s["skills_auto"] = on_off[args[1].lower()]
+                    save_settings(s)
+                    self.say(f"Reading the skills of a new class by itself: {'on' if s['skills_auto'] else 'off'}")
+                else:
+                    for ln in self.skills_lines():
+                        print("  " + ln)
             elif cmd == "rot":
                 if not args:
                     raise ValueError("no keys")
@@ -8719,6 +8979,81 @@ class App:
             out.append(f"Pictures: {OCR_LOG.folder} ({n})")
         return out
 
+    # -- skill info boxes: what each skill does -> order, rules, real cooldowns --
+    def read_skills(self, apply: bool) -> bool:
+        """Hover each skill icon, read its info box, save what was read in the setup. apply: also set the
+        order / rules / cooldowns decided from it (made setups do this by themselves); else only show it."""
+        got = hover_skill_tips()
+        if isinstance(got, str):
+            self.say(f"Couldn't read the skills: {got}.")
+            return False
+        infos = {k: i for k, lines in got.items() if (i := parse_skill_tip(lines or []))}
+        if infos:   # a slot missed this time keeps what an earlier read found for it
+            infos = {**(self.p.get("skill_info") or {}), **infos}
+        if not any(k in infos for k in "2345"):
+            self.say("Couldn't read the skills: no skill info box showed up (is the game showing your "
+                     "skill bar?).")
+            return False
+        for i in infos.values():
+            i["text"] = i.get("text", "")[:300]
+        self.p["skill_info"] = infos
+        self.log.event("skills_read", self.game_class,
+                       "; ".join(f"{k} {i['name']} {i.get('cd') or '?'}s" for k, i in sorted(infos.items()))[:200])
+        if apply:
+            self.apply_skill_plan(infos)
+        else:
+            save_profiles(self.profiles, quiet=True)
+            order, rules, cds, _ = plan_skills(infos)
+            for ln in self.skills_lines():
+                self.say("  " + ln)
+            self.say(f"  Suggested from the info boxes: order {' '.join(order)}"
+                     + (f", rules {' / '.join(k + ' ' + ' '.join(r) for k, r in rules.items())}" if rules else "")
+                     + " - 'skills apply' uses it (this setup keeps its guide order until then).")
+        return True
+
+    def plan_is_ours(self) -> bool:
+        """A made setup whose order is still the starting one or the last one decided from the skill info:
+        safe to decide again. An order you changed yourself (or a built-in guide order) is kept."""
+        p = self.p
+        return bool(p.get("class_name")) and p.get("rotation") in (GENERIC_ORDER, p.get("skill_plan"))
+
+    def apply_skill_plan(self, infos: dict) -> None:
+        order, rules, cds, notes = plan_skills(infos)
+        p = self.p
+        unread = [k for k in p.get("rotation", []) if k in "2345" and k not in infos]
+        if unread:
+            # a skill whose box couldn't be read keeps being pressed (with the cooldown it had), never dropped
+            order = order[:-1] + unread + order[-1:]
+            notes = notes + [f"couldn't read skill {' '.join(unread)}: kept in the order with its old cooldown - "
+                             "'skills read' tries again"]
+        p["mode"] = "priority"
+        p["rotation"] = order
+        p["rules"] = rules
+        p["cooldowns"].update(cds)
+        for k in cds:
+            p.get("cd_base", {}).pop(k, None)   # the game's own numbers replace any raised value
+        p["skill_plan"] = order
+        self.engine.reset()
+        save_profiles(self.profiles, quiet=True)
+        self.log.event("skills_plan", self.game_class, f"order {' '.join(order)} rules {rules}"[:200])
+        for ln in self.skills_lines():
+            self.say("  " + ln)
+        self.say(f"{self.engine.name}: order {' '.join(order)} from the skill info, real cooldowns set. "
+                 "Change it any time with 'rot' / 'if'.")
+        for n in notes:
+            self.say("  " + n)
+
+    def skills_lines(self, discord: bool = False) -> list[str]:
+        infos = self.p.get("skill_info") or {}
+        if not infos:
+            return ["No skill info for this setup yet - " + ("`!aqw skills read`" if discord else "'skills read'")
+                    + " reads it from the game."]
+        rules = self.p.get("rules", {})
+        out = [("\u2022 " if discord else "") + skill_tip_line(k, infos[k], rules.get(k))
+               for k in sorted(infos)]
+        out.append(("**Order:** " if discord else "Order: ") + " ".join(self.p.get("rotation", [])))
+        return out
+
     def doctor_lines(self) -> tuple[str, list[str]]:
         """One-shot check of everything the script needs -> (summary, lines starting 'OK' / '!!' with a
         fix for each problem / '..' for notes). Used by 'check' (terminal, window) and '!aqw check'."""
@@ -8757,7 +9092,9 @@ class App:
         made = None if abbr or not text else setup_for_class_name(text, self.profiles)
         if abbr or made:
             line(True, f"In-game class: {text} -> setup {abbr or made}"
-                 + ("" if abbr else " (made for you; 'autotune' gives a better order)"))
+                 + ("" if abbr else " (made for you" + (", from its skill info)"
+                                                         if self.profiles[made].get("skill_info")
+                                                         else "; 'skills read' decides its order)")))
         elif text and class_name_part(text):
             out.append(f"  ..  In-game class: {text} - no built-in setup; one is made for it in a few seconds"
                        + ("" if self.settings.get("autoclass", True) else " if 'autoclass on'"))

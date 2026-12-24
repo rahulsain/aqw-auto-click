@@ -2,6 +2,40 @@
 
 Newest first. The version is `APP_VERSION` in `auto_skills.py`; release tags are `v<version>`.
 
+## v1.1.4 - reads what your skills do
+
+Update with `update` (or `!aqw update`).
+
+### New
+- **The helper reads each skill's info box.** `skills read` points the mouse at the six skill icons
+  for about 5 seconds (nothing is clicked; the game comes to the front, then your mouse and window are
+  put back) and reads the white box the game shows: name, mana, the real cooldown, HP cost, targets and
+  what the skill does. `skills` (or `!aqw skills`) shows it.
+- **A new class decides by itself.** When the helper makes a setup for a class without a built-in one,
+  it now reads the skills straight away and sets the order, the rules and the real cooldowns from them:
+  skills that make the target take more damage first, then damage over time, then the rest (more
+  targets, longer cooldown first), 1 last; a heal only below 70% HP, a mana skill only below 50% MP; a
+  skill that costs mana only when there is enough; a skill that costs HP only while HP is well above
+  it (e.g. Arachnomancer's 5, 20% of max HP: only above 50% HP). An order you changed yourself is kept
+  (`skills apply` uses the decided one); built-in classes keep their guide order. `skills auto off`
+  turns the automatic read off.
+
+### Fixes
+- **Made setups had guessed cooldowns.** The countdown numbers on the skill bar are not picked up by
+  the whole-screen read, so the real cooldowns were never learned (e.g. Arachnomancer: every skill 6s,
+  the starting setup guessed up to 12s). The info box gives the game's own numbers.
+
+- **Missed boxes are tried again, never dropped.** Right after a class change the skill bar may still be
+  loading: slots whose box didn't show are tried again after a moment; a skill that still can't be read
+  stays in the order with its old cooldown, and a setup read only partly is read again next time.
+
+### Checked for real
+- Arachnomancer: all six boxes read correctly with the real cursor (slot 6, the potion slot, too).
+  A background mouse move does not bring up the box, so the game comes to the front for the read.
+- Changing class live: Dragonslayer General was recognised 6s after start, its setup made, all six skills
+  read 11s later and the order decided (2 3 4 5 1, skill 5 only with 50+ mana); farming went on with no
+  missed presses. Cryomancer, read 4s after a class change, missed three boxes - which led to the retry.
+
 ## v1.1.3 - easier for new players: setup check, any class, quick start
 
 Update with `update` (or `!aqw update`).

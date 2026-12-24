@@ -31,11 +31,15 @@ You only need these; everything else is optional.
 | **F8** | start / pause pressing skills (**F9** quits) |
 | `check` | is everything working? One line per part, with a fix for each problem. It also runs by itself the first time the game is open. |
 | `class NAME` / `list` | pick a setup by hand (it follows your in-game class by itself) |
-| `autotune` | fight yourself for a minute: it builds the skill order and real cooldowns for your class |
+| `skills read` | points at each skill icon and reads the game's info box: real cooldowns, mana, HP cost, and when to press each |
+| `autotune` | or fight yourself for a minute: it builds the skill order from how you play |
 
 **Your class isn't one of the built-in ones?** The first time you play it, the helper makes a setup for it
-(named after the class): it presses each skill when the skill bar shows it ready, 5 first, then 4 3 2,
-and learns the cooldowns as you fight. Type `autotune` for an order that fits the class better. Built in:
+(named after the class) and reads what each skill does: it moves the mouse over the six skill icons for
+about 5 seconds (nothing is clicked) and reads the info box the game shows. From that it decides the order
+and when to press each skill: skills that make the target take more damage first, then damage over time,
+then the rest; a heal only when HP is low; a skill that costs HP only while you can afford it; the real
+cooldowns from the game. `skills` shows what it read, `rot` / `if` change it. Built in:
 Lord of Order, Legion Revenant, Void Highlord, Verus DoomKnight, ArchPaladin, Chaos Avenger, StoneCrusher,
 King's Echo, Lich, ArchFiend, Sovereign of Storms, Arcana Invoker, Shaman, Dragon of Time, Yami no Ronin.
 
