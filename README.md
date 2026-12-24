@@ -1,1 +1,103 @@
-# aqw-auto-click
+# AQW Farming Helper
+
+A Windows helper for **AdventureQuest Worlds**. It presses your class's skills in a smart order, reads
+the game screen (HP/MP, target, skill cooldowns, drops, quests, chat), keeps farming stats, gives
+keep/skip advice for new drops from the **AQW Wiki**, and can talk to **Discord** (alerts, summaries,
+and a `!aqw` bot you can control from your phone).
+
+> **Use at your own risk.** AQW's rules do not allow bots, macros or third-party automation. Using a helper
+> like this can get your account **permanently banned**. It sends key presses and reads screenshots only
+> (no game memory, no packets), but that does not make it allowed. The first start shows this notice and
+> nothing runs until you accept it (asked once).
+
+## Install (no Python needed)
+
+1. Download `AQW-Helper-v<version>-windows-x64.zip` from the [Releases](../../releases) page.
+2. Unzip it into its own folder (the helper keeps its settings and logs next to the exe).
+3. Open the game, then double-click **`Start AQW Helper.bat`** (edit it to change the start class), or run
+   `AQW-Helper.exe LR bg` in a terminal.
+4. Accept the ban-risk notice (first time only). The helper starts **paused**: press **F8** to start / pause,
+   **F9** to quit, or use the control window.
+
+Windows may warn about an unsigned exe. Compare the file's SHA256 with the release notes, or run from source
+(below) instead.
+
+## What it does
+
+- **Skills**: rotation / priority / recorded modes, per-class profiles, switches profile when you change class,
+  learns real cooldowns from the skill bar, HP/MP rules, potions, timed buffs, pause on low HP or death.
+- **Screen reading** (screenshots + Windows OCR, no memory reading): HP/MP bars, target HP, kills (+AoE
+  estimate), drop pop-ups and the drop box, inventory/bank counts, quest tracker, chat (zone / guild / whispers).
+- **Drops**: per-hour and per-kill rates, item goals with time left, wanted-item alerts, first-ever drops,
+  drop box filling up, **your own observed drop rates** per room (`rates`).
+- **AQW Wiki** (`aqw_wiki.py`): when an item you don't have yet drops, it looks the item up and says
+  **KEEP** (needed for your goals / end-game merges / quests) or **SKIP** (sells for gold, used nowhere).
+  `wiki <item>`, `need <item>` (merge tree with what you have), `junk` (held items used nowhere).
+  It only advises: you accept or decline drops yourself.
+- **Discord**: webhook or bot alerts (death, disconnect, bag full, goals, wanted drops) with screenshots,
+  summaries, a chat mirror (guild / local / whispers), and owner-only remote control (`!aqw start`, `pause`,
+  `say`, `g`, `join`, `accept 2`, `decline all`, ...). Messages are short lines that read well on a phone.
+- **Drop box**: `box`, `accept <item|number|all>`, `decline <item|number|all>` click the row's tick or cross
+  for you - only when you ask.
+- **Stats**: CSV log per session, `history`, `compare` (best class per room), skill-use hints.
+- Runs under a small supervisor so `restart` reloads the code in the same window.
+
+## Requirements
+
+- Windows 10 / 11, the AQW desktop launcher (Artix Games Launcher)
+- Any screen size and Windows display scaling: the game window can be any size (best from 960x550 up);
+  everything is measured on the game's own 960x550 stage and scaled.
+- Only to run from source: Python 3.12 or newer (tested on 3.14). Standard library only - nothing to
+  `pip install`.
+
+## Run from source
+
+1. Put `auto_skills.py` and `aqw_wiki.py` in one folder.
+2. Open the game, then in that folder run:
+
+   ```powershell
+   python .\auto_skills.py LR bg
+   ```
+
+   `LR` = the profile to start with (it switches to your in-game class anyway), `bg` = send keys while the game
+   is in the background, `nogui` = no control window.
+3. Press **F8** to start / pause, **F9** to quit. Type `help` in the terminal for every command
+   (also in [docs/COMMANDS.md](docs/COMMANDS.md)).
+
+Your settings are saved in `screen_settings.json` next to the script (see `screen_settings.example.json`
+for all options). That file holds your Discord webhook / bot token: **never upload it** (it is in `.gitignore`).
+
+## Discord
+
+See [docs/DISCORD.md](docs/DISCORD.md). Short version: `webhook <url>` for alerts, or
+`discordbot <bot token> <channel id>` and then `discordbot pair` so only you can control it.
+
+## Drop advice
+
+See [docs/DROP_ADVICE.md](docs/DROP_ADVICE.md).
+
+## For developers and AI agents
+
+Read [AGENTS.md](AGENTS.md): how the code is laid out, the rules that must not be broken (ban-risk notice,
+no detection evasion, nothing decided by the helper on its own, owner-only Discord control, no secrets),
+and how to add a feature. Building the exe and releasing: [docs/BUILDING.md](docs/BUILDING.md).
+Changes per version: [CHANGELOG.md](CHANGELOG.md).
+
+## Tests
+
+```powershell
+python .\tests\run_all.py
+```
+
+No keys are sent and nothing is fetched from the internet while testing.
+
+## Files it creates (not in this repo)
+
+`screen_settings.json`, `skill_profiles.json`, `items.json`, `name_fixes.json`, `wiki_cache.json`, `logs\`,
+`commands.txt`. All are ignored by `.gitignore`.
+
+## Credits
+
+Item data comes from the [AQW Wiki](http://aqwwiki.wikidot.com) (CC BY-SA). Pages are cached for 30 days and
+fetched at most one every 2 seconds. AdventureQuest Worlds is a game by Artix Entertainment. This project is
+not affiliated with them.
