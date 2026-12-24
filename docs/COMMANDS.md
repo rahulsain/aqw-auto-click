@@ -7,7 +7,9 @@ Quick start (all you need to play):
   F8                       start / pause pressing skills (F9 quits)
   check                    is everything working? one line per part, with a fix for each problem
   class NAME | list        pick a setup by hand (it follows your in-game class by itself)
-  autotune                 fight yourself for a minute: it builds the order + real cooldowns for your class
+  skills read              reads each skill's info box in the game: real cooldowns + when to press each
+                           (a class without a built-in setup does this by itself)
+  autotune                 or fight yourself for a minute: it builds the order from how you play
 Everything below is optional.
 
 Commands (everything is also in the control window's tabs):
@@ -22,6 +24,8 @@ Commands (everything is also in the control window's tabs):
   if 5 mp>50 thp>30 | if 3 after4 | if 2 every30 | if 5 once | if 3 clear | if clear
   if 5 cycle8 (after 8 other skill presses)  | if 5 since4>15 (15s+ after skill 4)
   guide | guide reset      show the class guide note / reset this class to the guide order
+  skills | skills read | skills apply | skills auto on|off   what each skill does (from its info box in
+                           the game: mana, real cooldown, HP cost, targets) and the order / rules decided from it
   smart on|off | smartgap 0.5     press as soon as the skill bar shows a skill ready
   autotune [seconds]       watch you play, then build the order + real cooldowns for this class
   rec [seconds] | stop     record your rotation for replay
