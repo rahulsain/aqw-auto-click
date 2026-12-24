@@ -38,6 +38,7 @@
  "update_check": true,
  "auto_update": false,
  "cd_fix_done": false,
+ "setup_checked": "",
  "item_goals": {},
  "webhook": "",
  "discord_ping": "",

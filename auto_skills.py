@@ -82,7 +82,7 @@ WINDOW_TITLE_CONTAINS = "AQWorlds"  # the game window's title contains this
 #             working when another window is in front (don't MINIMIZE the game)
 #   "bgchar"- like "bg" but also posts a character message, for games that need it
 SEND_MODE = "focus"
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.1.3"
 FROZEN = bool(getattr(sys, "frozen", False))   # running as AQW-Helper.exe (PyInstaller), not as a script
 # Your files (settings, profiles, items, logs, wiki cache) live next to the script - or next to the .exe
 HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -248,6 +248,56 @@ def match_class(text: str) -> str | None:
     if scored and scored[0][0] >= 0.85 and (len(scored) < 2 or scored[0][0] - scored[1][0] >= 0.08):
         return scored[0][1]
     return None
+
+
+# Classes without a built-in setup: a setup is made the first time you play one (ready skills, 5 first,
+# from the skill bar) and remembered by the in-game name (the profile's "class_name").
+GENERIC_ORDER = ["5", "4", "3", "2", "1"]
+# Starting cooldowns: without them an unreadable skill bar would mean pressing 5 over and over. The real
+# ones replace them as they are read from the skill bar (and missed presses raise one that is too short).
+GENERIC_CDS = {"1": 2.0, "2": 3.0, "3": 5.0, "4": 8.0, "5": 12.0}
+
+
+def class_name_part(text: str) -> str | None:
+    """'Rustbucket, Rank 7' -> 'Rustbucket'; None when it doesn't look like a class name (a misread)."""
+    name = " ".join((text or "").split(",")[0].split())
+    letters = _letters(name)
+    if not 3 <= len(letters) <= 30 or not re.fullmatch(r"[A-Za-z][A-Za-z '\-:]*", name):
+        return None
+    return name
+
+
+def setup_for_class_name(text: str, profiles: dict) -> str | None:
+    """The setup made for this in-game class (by its "class_name"), allowing one or two misread letters."""
+    import difflib
+    name = _letters(class_name_part(text) or "")
+    if not name:
+        return None
+    named = [(n, _letters(p.get("class_name", ""))) for n, p in profiles.items() if p.get("class_name")]
+    for n, cn in named:
+        if cn == name:
+            return n
+    scored = sorted(((difflib.SequenceMatcher(None, cn, name).ratio(), n) for n, cn in named), reverse=True)
+    if scored and scored[0][0] >= 0.85 and (len(scored) < 2 or scored[0][0] - scored[1][0] >= 0.08):
+        return scored[0][1]
+    return None
+
+
+def new_setup_name(class_name: str, profiles: dict) -> str:
+    """'Blaze Binder' -> 'BLAZEBINDER' (not clashing with a setup that's already there)."""
+    base = re.sub(r"[^A-Z]", "", class_name.upper())[:16] or "CLASS"
+    name, n = base, 2
+    while name in profiles:
+        name, n = f"{base}{n}", n + 1
+    return name
+
+
+def generic_profile(class_name: str) -> dict:
+    """A starting setup for a class the helper has no guide for: priority mode, 5 first then 4 3 2,
+    each pressed when the skill bar shows it ready (cooldowns are learned from the bar as you fight)."""
+    p = _profile(GENERIC_ORDER, cooldowns=GENERIC_CDS, mode="priority")
+    p["class_name"] = class_name
+    return p
 
 
 # ---------------- Windows API ----------------
@@ -741,6 +791,7 @@ DEFAULT_SETTINGS = {"layout": "auto", "bars": {}, "tol": 60, "potion_key": "", "
                     "update_check": True,      # look for a newer helper on GitHub at start (and every 12 h)
                     "auto_update": False,      # install a newer helper by itself at start (else: type 'update')
                     "cd_fix_done": False,      # set once the cooldowns raised by older versions were put back
+                    "setup_checked": "",       # when the setup check ran by itself on the first start (once)
                     "item_goals": {},          # {"Bonecastle Token": 50}
                     "webhook": "",             # Discord webhook URL for alerts
                     "discord_ping": "",        # who each Discord alert pings: role id, @here, @everyone, user:<id>
@@ -4789,7 +4840,16 @@ td,th{{border:1px solid #ddd;padding:4px 10px;text-align:right}}td:first-child,t
 
 
 # ---------------- terminal commands ----------------
-HELP = """Commands (everything is also in the control window's tabs):
+QUICK_START = """Quick start (all you need to play):
+  F8                       start / pause pressing skills (F9 quits)
+  check                    is everything working? one line per part, with a fix for each problem
+  class NAME | list        pick a setup by hand (it follows your in-game class by itself)
+  autotune                 fight yourself for a minute: it builds the order + real cooldowns for your class
+Everything below is optional."""
+
+HELP = QUICK_START + """
+
+Commands (everything is also in the control window's tabs):
  Fighting
   rot 5 4 2 3 1            skill order              gap 1.2          seconds between presses
   mode rotation|priority|recorded                   speed 1.2        replay speed (recorded mode)
@@ -4867,7 +4927,7 @@ HELP = """Commands (everything is also in the control window's tabs):
   rates [days] [item]      your own drop rates per room: per 100 kills, 1 in N kills, per hour
   hints                    skills that sit unused (order / rule advice)   downtime   time without a target
   compare [days]           which class farms each room best (kills incl. AoE, drops per hour)
-  doctor                   check everything the script needs, with a fix for each problem
+  check | doctor           check everything the script needs, with a fix for each problem
   ocr | ocr forget | ocr samples on|off   how well the screen is read: corrections per area, learned
                            digit shapes, pictures of corrected spots in logs/ocr_samples
   ocr undo                 a number was changed wrongly: forget the digit shapes behind the last change
@@ -4982,6 +5042,8 @@ class App:
         self.last_key = ""
         self.last_msg = ""
         self.class_text = ""
+        self.unknown_class = ""                # class without a setup, read once, waiting for a second read
+        self.check_asks: queue.Queue = queue.Queue()   # '!aqw check' waiting for the main loop
         self.name_try = ""                     # character name read once from the game, waiting for a second read
         self.export_code = ""
         # target / kill tracking
@@ -5276,7 +5338,7 @@ class App:
             self.press_warned = now
             self.say(f"{misses} of the last {len(self.press_recent)} skill presses didn't show up on the skill bar - "
                      "keys may not be reaching the game. Try 'send focus' (game in front) or 'send bgchar', "
-                     "or type 'doctor'.")
+                     "or type 'check'.")
 
     CD_LOWER_AFTER = 8   # presses in a row that all showed up before a raised cooldown is tried 0.5s lower
 
@@ -5891,6 +5953,8 @@ class App:
         body["embeds"][0]["title"] = title
         return body
 
+    CHECK_WAIT = 15.0   # seconds '!aqw check' waits for the main loop
+
     def bot_reply(self, text: str, author: dict | None = None) -> tuple[dict, bytes | None] | None:
         """What '!aqw ...' answers -> (message, screenshot or None). Changing anything (start, pause,
         typing in game chat, ...) needs the paired owner."""
@@ -6017,6 +6081,14 @@ class App:
                 return self.bot_text("\U0001F50D Screen reading", ["Forgetting the digit shapes behind the "
                                                                     "last number fix."]), None
             return self.bot_text("\U0001F50D Screen reading", self.ocr_lines(discord=True)), None
+        if sub in ("check", "doctor"):
+            # run on the main loop (it reads the bars and skill bar, which the main loop also uses)
+            ask = {"done": threading.Event()}
+            self.check_asks.put(ask)
+            self.commands.put("_checkdiscord")
+            if not ask["done"].wait(self.CHECK_WAIT) or "lines" not in ask:
+                return self.bot_text("\U0001FA7A Setup check", ["The helper is busy - try again in a moment."]), None
+            return self.bot_text("\U0001FA7A Setup check", ask["lines"]), None
         if sub == "version":
             info = latest_release()
             newer = info is not None and version_key(info["version"]) > version_key(APP_VERSION)
@@ -6179,6 +6251,7 @@ class App:
             f"`{p}` summary \u00b7 `{p} drops` \u00b7 `{p} quests` \u00b7 `{p} goals`",
             f"`{p} status` \u00b7 `{p} shot` \u00b7 `{p} chat` \u00b7 `{p} hints`",
             f"`{p} compare` \u00b7 `{p} history` \u00b7 `{p} week`",
+            f"`{p} check` \u2014 is everything working?",
             f"`{p} ocr` \u2014 how well the screen is read",
             f"`{p} ocr undo` \u2014 forget a wrong number fix (owner)",
             "",
@@ -7201,12 +7274,30 @@ class App:
         self.class_text = text
         self.check_name()
         abbr = match_class(text)
+        # the setup in use counts first, so your own variant of it ('new WARRIOR-BOSS') is kept
+        made = None if abbr else (setup_for_class_name(text, {self.engine.name: self.p})
+                                  or setup_for_class_name(text, self.profiles))
         if force:
-            self.say(f"In-game class: '{text}' -> " + (abbr or "no matching profile"))
+            self.say(f"In-game class: '{text}' -> " + (abbr or made or "no setup yet"))
         if abbr and abbr in self.profiles and self.p.get("class") != abbr:
+            self.unknown_class = ""
             self.say(f"In-game class is now {CLASS_NAMES[abbr]} - switching to {abbr}")
             self.sound("class")
             self.commands.put(f"class {abbr}")
+        elif made:
+            self.unknown_class = ""
+            if self.engine.name != made:
+                self.say(f"In-game class is now {self.profiles[made].get('class_name')} - switching to {made}")
+                self.sound("class")
+                self.commands.put(f"class {made}")
+        elif not abbr and (name := class_name_part(text)):
+            # No setup for this class yet. Only after the same name is read twice (one misread must not
+            # make a junk setup), make one instead of carrying on with the last class's order.
+            if _letters(name) == self.unknown_class:
+                self.unknown_class = ""
+                self.commands.put(f"_classsetup {name}")
+            else:
+                self.unknown_class = _letters(name)
 
     def on_screen(self, sc: dict | None) -> None:
         """Use one read of the whole screen: drop notices, drop box, inventory/bank lists, chat warnings."""
@@ -7490,6 +7581,8 @@ class App:
     def reader_loop(self) -> None:
         """Background: read the whole screen (~1.2s while running, ~3s while paused), class name every 20s."""
         last_class = last_screen = last_save = 0.0
+        started = time.monotonic()
+        first_check = not self.settings.get("setup_checked")
         while not self.quit:
             now = time.monotonic()
             try:
@@ -7506,9 +7599,14 @@ class App:
                     self.check_summary()
                     self.check_checkpoint()
                     self.check_cdcheck()
-                    if self.settings["autoclass"] and now - last_class >= AUTOCLASS_EVERY:
+                    # a class without a setup is read again soon (two equal reads make its setup)
+                    if self.settings["autoclass"] and now - last_class >= (3.0 if self.unknown_class
+                                                                           else AUTOCLASS_EVERY):
                         last_class = now
                         self.check_class()
+                    if first_check and ((self.class_text and now - started >= 15) or now - started >= 90):
+                        first_check = False
+                        self.commands.put("_firstcheck")
             except Exception as err:   # one bad read must not stop screen reading for the rest of the session
                 self.reader_errors += 1
                 write_crash("screen reading (carried on)", traceback.format_exc())
@@ -7635,7 +7733,9 @@ class App:
             elif cmd == "guide":
                 defaults = default_profiles()
                 base = self.engine.name if self.engine.name in defaults else self.p.get("class")
-                note = CLASS_NOTES.get(self.p.get("class") or "", "no guide note for this profile")
+                note = CLASS_NOTES.get(self.p.get("class") or "", (
+                    f"no built-in guide for {self.p['class_name']} - 'autotune' builds an order from your own play"
+                    if self.p.get("class_name") else "no guide note for this profile"))
                 if args and args[0].lower() == "reset":
                     if base not in defaults:
                         raise ValueError("no built-in guide order for this profile")
@@ -7717,8 +7817,33 @@ class App:
             elif cmd == "new":
                 name = args[0].upper()
                 self.profiles[name] = json.loads(json.dumps(self.p))
+                # a setup made while playing a class belongs to that class (it switches to it by itself)
+                playing = class_name_part(self.class_text) if self.class_text else None
+                if playing:
+                    abbr = match_class(self.class_text)
+                    self.profiles[name]["class"] = abbr or ""
+                    if abbr:
+                        self.profiles[name].pop("class_name", None)
+                    else:
+                        self.profiles[name]["class_name"] = playing
                 self.select(name)
                 self.say(f"Created profile {name} from current settings.")
+                self.show()
+            elif cmd == "_classsetup":
+                # first time on a class without a built-in setup (two equal reads of its name)
+                class_name = " ".join(args)
+                have = setup_for_class_name(class_name, self.profiles)
+                if not have:
+                    have = new_setup_name(class_name, self.profiles)
+                    self.profiles[have] = generic_profile(class_name)
+                    save_profiles(self.profiles, quiet=True)
+                    self.log.event("class_setup", have, class_name)
+                    self.say(f"No built-in setup for {class_name}: made setup {have}. It presses ready skills, "
+                             "5 first, then 4 3 2, using the skill bar.")
+                    self.say("  For a better order: type 'autotune' and fight yourself for a minute, "
+                             "or set one with 'rot 4 2 3 5 1'.")
+                    self.sound("class")
+                self.select(have)
                 self.show()
             elif cmd == "rot":
                 if not args:
@@ -8305,8 +8430,20 @@ class App:
                 extra = self.extra_stats()
                 if extra:
                     print("  " + extra)
-            elif cmd == "doctor":
+            elif cmd in ("doctor", "check"):
                 self.run_doctor()
+            elif cmd == "_checkdiscord":
+                while not self.check_asks.empty():
+                    ask = self.check_asks.get()
+                    try:
+                        ask["lines"] = self.doctor_discord(*self.doctor_lines())
+                    finally:
+                        ask["done"].set()
+            elif cmd == "_firstcheck":
+                # once per install, as soon as the game is up: a new player sees what works and what to fix
+                s["setup_checked"] = time.strftime("%Y-%m-%d %H:%M") + f" (v{APP_VERSION})"
+                save_settings(s)
+                self.run_doctor(first=True)
             elif cmd == "ocr":
                 sub = args[0].lower() if args else ""
                 if sub == "forget":
@@ -8582,8 +8719,9 @@ class App:
             out.append(f"Pictures: {OCR_LOG.folder} ({n})")
         return out
 
-    def run_doctor(self) -> None:
-        """One-shot check of everything the script needs; prints OK / !! with a fix for each."""
+    def doctor_lines(self) -> tuple[str, list[str]]:
+        """One-shot check of everything the script needs -> (summary, lines starting 'OK' / '!!' with a
+        fix for each problem / '..' for notes). Used by 'check' (terminal, window) and '!aqw check'."""
         out = []
 
         def line(ok: bool, text: str, fix: str = "") -> None:
@@ -8616,8 +8754,15 @@ class App:
                  "type 'skillbar off' then 'skillbar on' to try again")
         text = read_class_text(frame) if frame is not None else None
         abbr = match_class(text) if text else None
-        line(bool(abbr), f"In-game class: {text} -> {abbr}" if abbr else f"Class name: {text or 'not read'}",
-             "a class without a built-in setup works too - pick a setup by hand")
+        made = None if abbr or not text else setup_for_class_name(text, self.profiles)
+        if abbr or made:
+            line(True, f"In-game class: {text} -> setup {abbr or made}"
+                 + ("" if abbr else " (made for you; 'autotune' gives a better order)"))
+        elif text and class_name_part(text):
+            out.append(f"  ..  In-game class: {text} - no built-in setup; one is made for it in a few seconds"
+                       + ("" if self.settings.get("autoclass", True) else " if 'autoclass on'"))
+        else:
+            line(False, f"Class name: {text or 'not read'}", "be in the game with your character on screen")
         t0 = time.monotonic()
         lines = OCR.read(frame, boxes=True) if frame is not None else None
         line(lines is not None, f"Text reading works ({len(lines or [])} lines in {time.monotonic() - t0:.1f}s)"
@@ -8629,7 +8774,7 @@ class App:
             line(rate >= 0.7, f"Key presses reach the game ({self.press_ok}/{total} showed up)",
                  "try 'send focus' with the game in front, or 'send bgchar'")
         else:
-            out.append(f"  ..  Key presses: not enough data yet (fight for a minute, then run doctor again) "
+            out.append(f"  ..  Key presses: not enough data yet (fight for a minute, then type check again) "
                        f"- sending mode '{send_mode}'")
         p = self.p
         line(bool(p["rotation"]) or p["mode"] == "recorded", f"Setup {self.engine.name}: order "
@@ -8640,13 +8785,33 @@ class App:
             u, m = self.inv_space
             line(m - u > int(self.settings.get("invfull_margin", 3)), f"Inventory {u}/{m}", "make some space")
         problems = sum(1 for ln in out if ln.startswith("  !!"))
-        summary = f"Doctor: {sum(1 for ln in out if ln.startswith('  OK'))} OK, {problems} problem(s)"
+        summary = f"Setup check: {sum(1 for ln in out if ln.startswith('  OK'))} OK, {problems} problem(s)"
+        return summary, out
+
+    def run_doctor(self, first: bool = False) -> None:
+        """'check' / 'doctor': print the setup check and show it in a window."""
+        summary, out = self.doctor_lines()
+        if first:
+            print("First start: checking that everything works (type 'check' to run it again).")
         print(summary)
         for ln in out:
             print(ln)
         self.doctor_report = [summary] + out
-        self.popup = ("Doctor - setup check", self.doctor_report)
-        self.say(summary + ("" if not problems else " - see the lines above / the Doctor window"))
+        self.popup = ("Setup check", self.doctor_report)
+        self.say(summary + ("" if not out or summary.endswith(" 0 problem(s)")
+                            else " - see the lines above / the Setup check window"))
+
+    @staticmethod
+    def doctor_discord(summary: str, out: list[str]) -> list[str]:
+        """The setup check as short phone lines: a mark, the text, and the fix on its own line."""
+        lines = [f"**{summary}**"]
+        for ln in out:
+            mark, body = ln[:6].strip(), ln[6:]
+            text, _, fix = body.partition("  ->  ")
+            lines.append({"OK": "\u2705 ", "!!": "\u26A0\uFE0F "}.get(mark, "\u2022 ") + text)
+            if fix:
+                lines.append(f"\u2003\u21B3 {fix}")
+        return lines
 
     # -- main loop --
     def wait(self, seconds: float) -> None:
@@ -8731,7 +8896,8 @@ class App:
         print(f"  Game window: title contains '{WINDOW_TITLE_CONTAINS}' | send mode: {send_mode}"
               + (" (game can be in the background, not minimized)" if send_mode != "focus" else " (game must be active)"))
         print("  " + " | ".join(f"{hotkey_label(a, hk)} {a}" for a in DEFAULT_HOTKEYS))
-        print("  Type 'help' here for commands.\n")
+        print(f"  New here? {hotkey_label('toggle', hk)} starts / pauses, 'check' tests your setup, "
+              "'help' lists everything.\n")
         self.show()
         state = self.bars.read(0)
         self.last_state = state
@@ -9871,7 +10037,19 @@ def run_gui(app: App, worker: threading.Thread) -> None:
         root.after(250, refresh)
 
     def show_popup(title: str, lines_: list[str]) -> None:
+        before = user32.GetForegroundWindow()   # the game, when the pop-up opens by itself (first start)
         top = tk.Toplevel(root)
+
+        def keep_game_focus() -> None:
+            # a pop-up that opened while you were in the game must not take your typing
+            try:
+                ours = {int(root.wm_frame(), 16), int(top.wm_frame(), 16)}
+                if before and before not in ours and user32.IsWindow(before) \
+                        and user32.GetForegroundWindow() in ours:
+                    user32.SetForegroundWindow(before)
+            except (ValueError, tk.TclError):
+                pass
+        top.after(300, keep_game_focus)
         top.title(title)
         top.attributes("-topmost", True)
         text = tk.Text(top, width=max(60, min(110, max((len(x) for x in lines_), default=60) + 2)),

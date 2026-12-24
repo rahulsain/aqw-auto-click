@@ -66,6 +66,16 @@ Files the helper writes next to itself (or next to the .exe), never committed: `
   `stage_transform(w, h)` → `(scale, offset_x, offset_y)`. Use stage coordinates for new screen features.
 - **Bars and skill bar**: `BarReader`, `SkillBar` (HP/MP %, cooldown overlays).
 - **Engine**: `Engine` picks the next skill (priority / rotation / recorded modes, rules like `hp>30`).
+- **Classes**: built-in setups come from `CLASS_DATA` / `CLASS_SEQUENCES` / `CLASS_VARIANTS`, matched to the
+  in-game name by `match_class` (`CLASS_NAMES`). A class without one gets a setup made by `App.check_class`
+  (after two equal reads, `unknown_class`) via the `_classsetup` command: `generic_profile` (priority 5 4 3 2,
+  `GENERIC_CDS`), named by `new_setup_name`, remembered by the profile's `class_name` and found again by
+  `setup_for_class_name` (the setup in use is checked first so a user's variant isn't switched away from).
+- **Setup check**: `doctor_lines()` → (summary, lines starting `OK` / `!!` (with `  ->  fix`) / `..`);
+  `run_doctor` prints it and opens the window (`check` / `doctor`); `_firstcheck` runs it once per install
+  (`setup_checked`) from `reader_loop` once the class was read; `!aqw check` asks the main loop
+  (`check_asks`, `_checkdiscord`) because it reads the bars and skill bar, and formats with `doctor_discord`.
+  The help starts with `QUICK_START`; keep it to the few things a new player needs.
 - **OCR**: `OcrWorker` keeps one PowerShell process using `Windows.Media.Ocr` (English first), with a
   watchdog (`TIMEOUT`: a hung read kills the process; the next read starts a fresh one).
   `OCR.read(img, boxes="words")` also returns word boxes.

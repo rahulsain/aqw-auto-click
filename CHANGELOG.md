@@ -2,6 +2,27 @@
 
 Newest first. The version is `APP_VERSION` in `auto_skills.py`; release tags are `v<version>`.
 
+## v1.1.3 - easier for new players: setup check, any class, quick start
+
+Update with `update` (or `!aqw update`).
+
+### New
+- **Setup check runs by itself the first time.** As soon as the game is open (once per install), the
+  helper checks every part it needs (game window, picture, HP/MP bars, skill bar, class, text reading,
+  key presses, setup) and shows one line each, with how to fix anything that doesn't work. Type `check`
+  (same as `doctor`) to run it again, or `!aqw check` on Discord (short phone lines, a fix under each
+  problem). The window it opens hands your keyboard straight back to the game.
+- **Any class works.** Playing a class without a built-in setup used to leave the last class's order in
+  use. Now, after its name is read twice, the helper makes a setup named after it (e.g. `RUSTBUCKET`):
+  priority mode, 5 first then 4 3 2, each pressed when the skill bar shows it ready, with starting
+  cooldowns that the real ones read from the skill bar replace. It switches to it by the in-game name
+  from then on, your own variants of it (`new RUSTBUCKET-BOSS`) are kept, and `guide` / the message
+  point to `autotune` for a better order. A setup made with `new` while playing a class now belongs to
+  that class.
+- **Quick start**: `help` (and `docs/COMMANDS.md`) starts with the four things you need (F8, `check`,
+  `class`, `autotune`); the README has the same, plus the list of built-in classes. The start-up line
+  says "New here? F8 starts / pauses, 'check' tests your setup".
+
 ## v1.1.2 - skill presses timed to the game, safe saves
 
 Update with `update` (or `!aqw update`).

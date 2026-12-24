@@ -22,9 +22,29 @@ and a `!aqw` bot you can control from your phone).
 Windows may warn about an unsigned exe. Compare the file's SHA256 with the release notes, or run from source
 (below) instead.
 
+## Quick start
+
+You only need these; everything else is optional.
+
+| | |
+|---|---|
+| **F8** | start / pause pressing skills (**F9** quits) |
+| `check` | is everything working? One line per part, with a fix for each problem. It also runs by itself the first time the game is open. |
+| `class NAME` / `list` | pick a setup by hand (it follows your in-game class by itself) |
+| `autotune` | fight yourself for a minute: it builds the skill order and real cooldowns for your class |
+
+**Your class isn't one of the built-in ones?** The first time you play it, the helper makes a setup for it
+(named after the class): it presses each skill when the skill bar shows it ready, 5 first, then 4 3 2,
+and learns the cooldowns as you fight. Type `autotune` for an order that fits the class better. Built in:
+Lord of Order, Legion Revenant, Void Highlord, Verus DoomKnight, ArchPaladin, Chaos Avenger, StoneCrusher,
+King's Echo, Lich, ArchFiend, Sovereign of Storms, Arcana Invoker, Shaman, Dragon of Time, Yami no Ronin.
+
+Something not working? `check` (or `!aqw check` on Discord) says what and how to fix it.
+
 ## What it does
 
-- **Skills**: rotation / priority / recorded modes, per-class profiles, switches profile when you change class,
+- **Skills**: rotation / priority / recorded modes, per-class profiles, switches profile when you change class
+  (and makes one for a class it doesn't know yet),
   learns real cooldowns from the skill bar, HP/MP rules, potions, timed buffs, pause on low HP or death.
 - **Screen reading** (screenshots + Windows OCR, no memory reading): HP/MP bars, target HP, kills (+AoE
   estimate), drop pop-ups and the drop box, inventory/bank counts, quest tracker, chat (zone / guild / whispers).
