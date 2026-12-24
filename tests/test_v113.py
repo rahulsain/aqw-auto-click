@@ -86,7 +86,8 @@ app.check_class()
 assert list(app.commands.queue) == ["_classsetup Rustbucket"], list(app.commands.queue)
 drain()
 assert app.engine.name == "RUSTBUCKET" and app.p["class_name"] == "Rustbucket"
-assert any("made setup RUSTBUCKET" in x for x in said) and any("autotune" in x for x in said)
+assert any("made setup RUSTBUCKET" in x for x in said) and any("skills are read" in x for x in said)
+assert any("Couldn't read the skills: offline" in x for x in said)   # v1.1.4: tries to read them (never offline)
 assert a.load_profiles()["RUSTBUCKET"]["class_name"] == "Rustbucket"   # saved
 assert any("class_setup,RUSTBUCKET,Rustbucket" in f.read_text(encoding="utf-8")
            for f in a.LOG_DIR.glob("session_*.csv"))                    # logged
@@ -123,6 +124,8 @@ assert app.engine.name == "RUSTBUCKET"
 app.class_text = "Rustbucket, Rank 3"
 app.on_command("new RUSTBUCKET-BOSS")
 assert app.engine.name == "RUSTBUCKET-BOSS" and app.p["class_name"] == "Rustbucket" and app.p["class"] == ""
+assert list(app.commands.queue) == ["_skillsauto"]   # v1.1.4: its skills weren't read yet (offline: no-op)
+app.commands.queue.clear()
 reads[:] = ["Rustbucket, Rank 3"]
 app.check_class()
 assert app.commands.empty()
