@@ -157,18 +157,19 @@ app.press("3")
 clock.t += 0.3
 app.verify_presses({"ready": {"3": False}, "target": True})
 assert app.press_ok == 1 and not app.press_checks
+clock.t += 1.5                       # well after skill 3 went off: a miss now is a lost key, not the game busy
 app.engine.last_used["4"] = clock.t
 app.press("4")
-clock.t += 2.0
+clock.t += 2.7
 app.verify_presses({"ready": {"4": True}, "target": True})
 assert app.press_missed == 1 and "4" not in app.engine.last_used    # retry allowed right away
 app.press("4")
-clock.t += 2.0
+clock.t += 2.7
 app.verify_presses({"ready": {"4": True}, "target": False})          # target gone: no verdict
 assert app.press_missed == 1 and not app.press_checks
 for _ in range(10):
     app.press("5")
-    clock.t += 2.0
+    clock.t += 2.7
     app.verify_presses({"ready": {"5": True}, "target": True})
 assert "didn't show up" in app.last_msg, app.last_msg
 sent.clear()

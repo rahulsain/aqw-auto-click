@@ -133,6 +133,34 @@ assert sum(n for _, n in got) == 6, got     # 4 while the box was open, then 2 i
 assert v.session["Vaden Helm Token"]["dropped"] == 6
 assert v.pending == {"Vaden Helm Token": 2}, v.pending
 
+# a big stack out of sight for a moment (the list moved after an accept) and read back with digits lost:
+# 111 -> 'x1' -> 'x11' -> 112 is one drop, not 1 + 10 + 101 (seen live on 2026-12-24)
+clock3 = Clock()
+w = a.ItemTracker(None, clock=clock3)
+def look(rows, n=2):
+    out = []
+    for _ in range(n):
+        out += w.on_dropbox(rows)
+        clock3.t += 1.1
+    return out
+look([("Swordhaven Banners Clue", 111)])
+clock3.t += 20                                   # past the start grace: 111 was already waiting
+assert look([("Swordhaven Banners Clue", 111)]) == []
+assert look([], 4) == []                          # out of sight for a few seconds
+got = look([("Swordhaven Banners Clue", 1)], 3) + look([("Swordhaven Banners Clue", 11)], 3)
+got += look([("Swordhaven Banners Clue", 112)], 3)
+assert got == [("Swordhaven Banners Clue", 1)], got
+assert w.session["Swordhaven Banners Clue"]["dropped"] == 1 and w.pending == {"Swordhaven Banners Clue": 112}
+# really emptied in the game (accepted there) and dropped again: counted once the low amount holds
+assert look([], 4) == []
+got = look([("Swordhaven Banners Clue", 1)], 3)
+assert got == [], got                             # '1' could still be '112' with digits lost: wait
+got = look([("Swordhaven Banners Clue", 3)], 3)   # not digits of 112: it was emptied and refilled
+assert got == [("Swordhaven Banners Clue", 3)], got
+assert look([], 4) == []
+got = look([("Swordhaven Banners Clue", 1)], 25)  # stays at 1 past the wait: a new drop after all
+assert got == [("Swordhaven Banners Clue", 1)], got
+
 # ---- Pacer
 clock.t = 1000.0
 p = a.Pacer(clock=clock)

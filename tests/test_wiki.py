@@ -93,6 +93,24 @@ assert w.advise(ef)["verdict"] == "MAYBE", w.advise(ef)
 assert w.advise(bb, wanted=["brutal battle"])["level"] == "goal"
 assert w.advise(w.parse_page(PAGES["bag-of-dirt"], "bag-of-dirt"), goal_items={"Bag of Dirt"})["level"] == "goal"
 assert w.advise({"missing": True})["verdict"] == "?"
+# gear, AC items, consumables and one-time quest rewards are never SKIP (junk would tell you to sell them)
+def page(**k):
+    base = {"title": "X", "tags": [], "badges": [], "used_merge": [], "used_shops": [], "used_quests": [],
+            "required_for": [], "sell_gold": None, "sell_ac": False, "rarity": "", "type": ""}
+    base.update(k)
+    return base
+v = lambda **k: w.advise(page(**k))["verdict"]
+assert v(tags=["armor", "ac", "mergereward"], sell_ac=True, rarity="Artifact Rarity") == "MAYBE"   # a class's armor
+assert v(tags=["armor", "drop"], sell_ac=True, rarity="1% Drop Rarity") == "MAYBE"                 # rare drop armor
+assert v(tags=["helm", "mergereward", "shopitem"], sell_gold=2500, rarity="Awesome Rarity") == "MAYBE"
+assert v(tags=["back", "wings", "mergereward"], sell_gold=625) == "MAYBE"
+assert v(tags=["drop", "sword"], sell_gold=250, rarity="Awesome Rarity") == "SKIP"                 # a cheap common drop
+assert v(tags=["drop", "pet"], sell_gold=250, rarity="Awesome Rarity") == "SKIP"
+assert v(tags=["scroll", "useitem", "misc"], sell_gold=25, type="Item") == "MAYBE"                  # consumables
+assert v(tags=["misc", "obtainedonce", "questreward"], sell_gold=2500, type="Note") == "MAYBE"      # map keys
+assert v(tags=["misc", "questitem", "ac"], sell_ac=True, type="Resource") == "MAYBE"
+assert v(tags=["disambiguation"]) == "?" and v(tags=["cutscene"]) == "?"
+assert v(tags=["drop", "misc"], sell_gold=0, type="Note") == "SKIP"                                # a loose note
 assert w.advise(hs, endgame=[])["level"] == "keep"          # no end-game words: still a merge resource
 assert w.clean_name("Void Aura x 25") == "Void Aura" and w.slug("Lae's Wedding") == "lae-s-wedding"
 
@@ -231,11 +249,11 @@ assert a.fix_chat_text("join desolich-I") == "join desolich-1"
 assert a.fix_chat_text("ultradage-12O9 pls") == "ultradage-1209 pls"
 for keep in ("haha chat-lol", "re-do it", "follow-up", "desolich-1234", "...anyone?"):
     assert a.fix_chat_text(keep) == keep, keep
-m = a.chat_messages([("[Guild] [Safiria] relay keeper: <sam rivers>' can anyone help me in desolich-l, "
+m = a.chat_messages([("[Guild] [Safiria] cameron the legend: <alex murser>' can anyone help me in desolich-l, "
                       "thank you", 46, 400, "g", "g")])
-assert m and m[0]["who"] == "sam rivers" and m[0]["via"] == "relay keeper" and m[0]["server"] == "Safiria", m
+assert m and m[0]["who"] == "alex murser" and m[0]["via"] == "cameron the legend" and m[0]["server"] == "Safiria", m
 assert m[0]["text"] == "can anyone help me in desolich-1, thank you", m
-assert app.chat_plain(m[0]) == "sam rivers ([Safiria] via relay keeper): can anyone help me in desolich-1, thank you"
+assert app.chat_plain(m[0]) == "alex murser ([Safiria] via cameron the legend): can anyone help me in desolich-1, thank you"
 # the Secret123 zone message: digits in the name, '/join' read as '{join', a stray dot symbol
 m = a.chat_messages([("Secretl 23: type {join nightmarewar and look up the \ufffd", 46, 424, "w", "b"),
                      ("\u2022names of the medal turn-in buttons", 46, 438, "b", "b")])
@@ -256,6 +274,27 @@ assert [x["who"] for x in ns] == ["Omnik knight", "Omnik knight", "Player12", "P
 assert a.remember_chat_names([{"who": "Cephalu5"}, {"who": "Bob"}], now=1010.0)[0]["who"] == "Cephalus"
 assert a.remember_chat_names([{"who": "Bob"}], now=1020.0)[0]["who"] == "Bob"             # short names are left alone
 assert a.remember_chat_names([{"who": "Cephalux"}], now=9000.0)[0]["who"] == "Cephalux"   # forgotten after 30 min
+a._chat_names.clear()
+# read live on 2026-12-24: a stray quote before the name, '123' split as 'l 23', and a monster covering 'Secret1'
+m = a.chat_messages([("'Secretl 23: xD", 2, 65, "w", "b"),
+                     ("23: best silly outfit in-game i've seen so far", 87, 97, "w", "b"),
+                     ("genvergwapol 23: : )", 11, 130, "w", "b"), ("Nevergiveup123: Pogi", 12, 162, "w", "b")])
+m = a.remember_chat_names(m, now=2000.0)
+assert [x["who"] for x in m] == ["Secret123", "Secret123", "genvergwapo123", "Nevergiveup123"], m
+assert m[0]["text"] == "xD", m
+assert a.fix_chat_name("Raizel 7") == "Raizel 7" and a.fix_chat_name("Kara 12") == "Kara 12"
+a._chat_names.clear()
+assert a.remember_chat_names([{"who": "23"}], now=3000.0)[0]["who"] == "23"   # nobody known ends in 23: left alone
+# real AQW whispers (read live 2026-12-24): one pink row 'To name: text' / 'From name: text', OCR mangles
+# 'From' and can drop 'To'; a long whisper wraps onto a second pink row
+m = a.chat_messages([("nova seven: helper test", 10, 190, "p", "p"),
+                     ("Frot-II nova seven: helper test", 10, 206, "p", "p"),
+                     ("From Amy: a long whisper that", 10, 238, "p", "p"), ("wraps here: ok", 10, 254, "p", "p")])
+assert [(x["chan"], x["who"], x["dir"], x["text"]) for x in m] == [
+    ("whisper", "nova seven", "to", "helper test"), ("whisper", "nova seven", "from", "helper test"),
+    ("whisper", "Amy", "from", "a long whisper that wraps here: ok")], m
+assert app.chat_plain(m[0]) == "you -> nova seven: helper test" and "you \u2192 **nova seven**" in app.chat_line(m[0])
+assert a.ChatMirror.key(m[0]) != a.ChatMirror.key(m[1])   # your own copy and the received one are two lines
 a._chat_names.clear()
 assert app.CHAT_ICONS["zone"] == "\U0001F535"
 

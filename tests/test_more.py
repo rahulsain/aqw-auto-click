@@ -115,11 +115,14 @@ advice = {"Brutal Battle Blades": "skip", "Battleon Banners Clue": "skip", "Holl
 app.short_advice = lambda n: advice.get(n, "")
 BOX = [("Brutal Battle Blades", 3), ("Frigid Flame Sword", 1), ("Hollow Soul", 2), ("Battleon Banners Clue", 5)]
 v = app.box_value(BOX)
-assert v["gold"] == 750 and v["ac"] == 1 and v["unknown"] == 2 and v["top"][0] == (750, "Brutal Battle Blades", 3), v
+# a sword stacks to 1: 'x3' in the drop box still sells as one
+assert v["gold"] == 250 and v["ac"] == 1 and v["unknown"] == 2 and v["top"][0] == (250, "Brutal Battle Blades", 3), v
+assert a.wiki_max_stack({"stack": 10}) == 10 and a.wiki_max_stack({"tags": ["drop", "misc"]}) is None
+assert a.wiki_max_stack({"tags": ["dagger", "sword"], "type": ""}) == 1 and a.wiki_max_stack({"type": "Helm"}) == 1
 assert "Hollow Soul" in app.wiki.asked and "Battleon Banners Clue" in app.wiki.asked
 vl = app.value_lines(BOX, full=True)
-assert vl[0] == "\U0001F4B0 Sells for about **750 gold** (1 AC item \u00b7 2 not looked up)", vl
-assert "\u2022 Brutal Battle Blades x3: 750 gold" in vl, vl
+assert vl[0] == "\U0001F4B0 Sells for about **250 gold** (1 AC item \u00b7 2 not looked up)", vl
+assert "\u2022 Brutal Battle Blades x3: 250 gold (only 1 fits)" in vl, vl
 
 # decline skip: only SKIP items, never a wanted one
 app.settings["wanted"] = ["Battleon Banners Clue"]
@@ -184,7 +187,7 @@ app.screen_png = lambda: None
 body, png = app.bot_reply("!aqw shot", ME)
 assert "Game screen" in body["embeds"][0]["title"]
 body, _ = app.bot_reply("!aqw value", ME)
-assert "750 gold" in body["embeds"][0]["description"], body
+assert "250 gold" in body["embeds"][0]["description"], body
 body, _ = app.bot_reply("!aqw where Brutal Battle Blades", ME)
 assert "Frogzard" in body["embeds"][0]["description"]
 help_text = app.bot_reply("!aqw help", ME)[0]["embeds"][0]["description"]
@@ -218,6 +221,24 @@ assert app.chat_hit({"who": "a", "text": "undesolichable"}) == ""               
 app.watch_command(["off"])
 app.settings["my_name"] = ""
 assert app.chat_hit({"who": "a", "text": "desolich nova7"}) == ""
+# the name is also read from the game's top left (twice the same), only while none is set
+names = iter(["NOVA SEVEN", "NOVA SEVEN"])
+real_read_name = a.read_name_text
+a.read_name_text = lambda frame=None: next(names, None)
+app.name_try = ""
+app.check_name()
+assert app.settings["my_name"] == ""                    # one read is not enough
+app.check_name()
+assert app.settings["my_name"] == "NOVA SEVEN"
+a.read_name_text = lambda frame=None: "SOMEONE ELSE"
+app.check_name()
+assert app.settings["my_name"] == "NOVA SEVEN"          # never replaced once known
+# '_' in a name reads as a space in chat: both count as the name
+app.settings["my_name"] = "nova_seven"
+assert app.chat_hit({"who": "Amy", "text": "hey Nova Seven come here"}) == "nova_seven"
+assert app.chat_hit({"who": "nova seven", "text": "nova_seven here"}) == ""     # your own line
+a.read_name_text = real_read_name
+app.settings["my_name"] = ""
 
 # ---------- 7) daily reset reminder + weekly report ----------
 posts.clear()

@@ -205,7 +205,7 @@ print("usage hints ok")
 
 # 8) Discord summary: no ping, only while running, every N minutes
 app.settings["webhook"] = "https://discord.invalid/hook"
-app.settings["discord_ping"] = "123456789012345678"
+app.settings["discord_ping"] = "1585358582663352423"
 app.stats.clock = clock                             # running time on the test clock
 app.stats.run_since, app.stats.run_acc = clock.t, 0.0
 app.on_command("summary 30")
@@ -402,14 +402,14 @@ R = [("Raizel 7: u taunt when u see the boss recharge", 52, 418, "w", "b"),
      ("Prav: k", 52, 446, "w", "b"),
      ("Your status is now Away From Keyboard (AFK).", 51, 463, "c", "c"),
      ("more text", 52, 470, "b", "b"),                           # after a game line: not joined
-     ("[Guild] [Safiria] relay keeper: <sam rivers>", 52, 385, "w", "g"),
+     ("[Guild] [Safiria] cameron the legend: <alex murser>", 52, 385, "w", "g"),
      ("desolich-l", 61, 397, "g", "g"),
      ("Bob whispers: you there?", 52, 480, "w", "p"),
      ("no colon here", 52, 490, "w", "b")]
 msgs = a.chat_messages(R)
-assert [(m["chan"], m["who"]) for m in msgs] == [("guild", "sam rivers"), ("zone", "Raizel 7"),
+assert [(m["chan"], m["who"]) for m in msgs] == [("guild", "alex murser"), ("zone", "Raizel 7"),
                                                  ("zone", "Prav"), ("whisper", "Bob whispers")], msgs
-assert msgs[0]["text"] == "desolich-1" and msgs[0]["via"] == "relay keeper" and msgs[1]["text"].endswith("boss recharge animation")
+assert msgs[0]["text"] == "desolich-1" and msgs[0]["via"] == "cameron the legend" and msgs[1]["text"].endswith("boss recharge animation")
 mir = a.ChatMirror()
 assert mir.new(msgs, now=0) == []                              # already on screen: not new
 again = [dict(m) for m in msgs]
@@ -459,24 +459,24 @@ assert "Other" in body["embeds"][0]["description"] and "From Bob" in body["embed
 app.on_command("chatlog")
 # guild lines: green '[Guild]' tag, white '[Safiria] name:', green message; wrapped rows indented
 G = [("can you help me in desolich", 62, 377, "g", "g"),                 # header scrolled away
-     ("[Guild] [Safiria] relay keeper: <jo bean> what", 52, 393, "g", "g"),
+     ("[Guild] [Safiria] cameron the legend: <jere boy> what", 52, 393, "g", "g"),
      ("ser", 62, 407, "g", "g"),
-     ("[GuildHSafiria] relay keeper: <sam rivers>", 52, 422, "g", "g"),
+     ("[GuildHSafiria] cameron the legend: <alex murser>", 52, 422, "g", "g"),
      ("artix", 61, 434, "g", "g"),
      ("Please slow down. Last action was too soon!", 52, 479, "", "w")]
 gm = a.chat_messages(G)
-two = a.chat_messages([("[Guild] [Safiria] relay keeper: <MayIa with an E> Donde esta [Guild] [Safiria] "
-                        "relay keeper: <tobi> man,", 52, 410, "g", "g"), ("the new naval is sick", 61, 450, "g", "g")])
-assert [(m["who"], m["text"]) for m in two] == [("MayIa with an E", "Donde esta"),
-                                                ("tobi", "man, the new naval is sick")], two
+two = a.chat_messages([("[Guild] [Safiria] cameron the legend: <DeyIah with an E> Donde esta [Guild] [Safiria] "
+                        "cameron the legend: <havres> man,", 52, 410, "g", "g"), ("the new naval is sick", 61, 450, "g", "g")])
+assert [(m["who"], m["text"]) for m in two] == [("DeyIah with an E", "Donde esta"),
+                                                ("havres", "man, the new naval is sick")], two
 assert [(m["chan"], m["who"], m["server"], m["via"], m["text"]) for m in gm] == [
-    ("guild", "jo bean", "Safiria", "relay keeper", "what ser"),
-    ("guild", "sam rivers", "Safiria", "relay keeper", "artix")], gm
+    ("guild", "jere boy", "Safiria", "cameron the legend", "what ser"),
+    ("guild", "alex murser", "Safiria", "cameron the legend", "artix")], gm
 same = a.chat_messages([("[Guild] Bob: hi all", 52, 400, "g", "g"), ("[Guild] [Yorumi] Amy: <3 ty", 52, 420, "g", "g"),
                         ("Prav: <b> hi", 52, 440, "w", "b")])
 assert [(m["who"], m["server"], m["via"], m["text"]) for m in same] == [
     ("Bob", "", "", "hi all"), ("Amy", "Yorumi", "", "<3 ty"), ("Prav", "", "", "<b> hi")], same   # no tag = your server
-assert app.chat_line(gm[0]) == "\U0001F7E2 **jo bean** *([Safiria] via relay keeper)*: what ser"
+assert app.chat_line(gm[0]) == "\U0001F7E2 **jere boy** *([Safiria] via cameron the legend)*: what ser"
 assert app.chat_line(same[0]) == "\U0001F7E2 **Bob**: hi all"
 # '!aqw g' types '/g <text>' then '/say'
 app.settings["bot_owner"] = "555"

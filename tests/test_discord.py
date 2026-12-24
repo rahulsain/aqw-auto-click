@@ -50,7 +50,7 @@ def scr(box=(), notices=()):
     return {"notices": list(notices), "dropbox": list(box), "inventory": None, "bank": None, "info": None, "chat": [],
             "chat_slow": False, "quests": None, "xp": None, "gold": [], "cooldowns": {}, "inv_space": None,
             "bank_space": None, "joined": None, "disconnect": False, "dead_text": False}
-app.on_command("ping 123456789012345678")
+app.on_command("ping 1585358582663352423")
 app.on_command("want DoomCoin")
 
 n0 = len(sent)
@@ -64,7 +64,7 @@ for _ in range(6):
 assert len(sent) == n0
 app.on_screen(scr([("DoomCoin", 13)])); app.on_screen(scr([("DoomCoin", 13)]))   # +1: alert
 assert len(sent) == n0 + 1 and "DoomCoin" in sent[-1]["embeds"][0]["description"], sent[n0:]
-assert sent[-1]["content"] == "<@&123456789012345678>" and "x13" in sent[-1]["embeds"][0]["description"]
+assert sent[-1]["content"] == "<@&1585358582663352423>" and "x13" in sent[-1]["embeds"][0]["description"]
 app.on_screen(scr([("DoomCoin", 13)]))
 assert len(sent) == n0 + 1
 app.wanted_seen.clear()
