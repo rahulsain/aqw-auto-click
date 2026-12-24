@@ -19,7 +19,7 @@
 With a bot set up the webhook is optional: the bot posts everything itself.
 
 `!aqw help` lists everything: summary, drops, box, value, quests, goals, status, shot, hints, compare,
-history, week, wiki, where, need, junk, rates, chat, ocr, version; owner only: start (resume), pause, restart,
+history, week, wiki, where, need, junk, rates, chat, ocr, check, version; owner only: start (resume), pause, restart,
 quit, update, ocr undo, want, goal, say, g, join, w, r, watch, mirror, advice, accept, decline.
 
 ## Updates

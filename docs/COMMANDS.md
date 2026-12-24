@@ -3,6 +3,13 @@
 Type these in the helper's terminal (or write them into `commands.txt`).
 
 ```
+Quick start (all you need to play):
+  F8                       start / pause pressing skills (F9 quits)
+  check                    is everything working? one line per part, with a fix for each problem
+  class NAME | list        pick a setup by hand (it follows your in-game class by itself)
+  autotune                 fight yourself for a minute: it builds the order + real cooldowns for your class
+Everything below is optional.
+
 Commands (everything is also in the control window's tabs):
  Fighting
   rot 5 4 2 3 1            skill order              gap 1.2          seconds between presses
@@ -81,7 +88,7 @@ Commands (everything is also in the control window's tabs):
   rates [days] [item]      your own drop rates per room: per 100 kills, 1 in N kills, per hour
   hints                    skills that sit unused (order / rule advice)   downtime   time without a target
   compare [days]           which class farms each room best (kills incl. AoE, drops per hour)
-  doctor                   check everything the script needs, with a fix for each problem
+  check | doctor           check everything the script needs, with a fix for each problem
   ocr | ocr forget | ocr samples on|off   how well the screen is read: corrections per area, learned
                            digit shapes, pictures of corrected spots in logs/ocr_samples
   ocr undo                 a number was changed wrongly: forget the digit shapes behind the last change
