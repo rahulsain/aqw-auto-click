@@ -284,7 +284,7 @@ app.on_command("class VHL")
 assert app.strip_text().startswith("Kills ")
 app.on_command("stats")
 app.on_command("doctor")
-assert app.doctor_report and app.doctor_report[0].startswith("Doctor:") and app.popup[0].startswith("Doctor")
+assert app.doctor_report and app.doctor_report[0].startswith("Setup check:") and app.popup[0].startswith("Setup check")
 print("\n".join(app.doctor_report))
 
 # history + report from logs
