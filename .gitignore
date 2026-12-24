@@ -7,6 +7,10 @@ digit_glyphs.json
 wiki_cache.json
 wiki_cache.tmp
 discord_reacts.json
+# safe-save copies of the files above (they hold the same personal data)
+*.bak
+*.broken
+*.tmp
 commands.txt
 game_snapshot.bmp
 logs/

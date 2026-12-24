@@ -52,6 +52,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import statistics
 import struct
 import subprocess
@@ -81,7 +82,7 @@ WINDOW_TITLE_CONTAINS = "AQWorlds"  # the game window's title contains this
 #             working when another window is in front (don't MINIMIZE the game)
 #   "bgchar"- like "bg" but also posts a character message, for games that need it
 SEND_MODE = "focus"
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.1.2"
 FROZEN = bool(getattr(sys, "frozen", False))   # running as AQW-Helper.exe (PyInstaller), not as a script
 # Your files (settings, profiles, items, logs, wiki cache) live next to the script - or next to the .exe
 HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -1152,14 +1153,48 @@ def rules_pass(rules: list[str], state: dict | None, ctx: dict | None = None) ->
 
 
 # ---------------- profiles / settings on disk ----------------
+def write_atomic(path: Path, text: str, backup: bool = False) -> None:
+    """Write a file so it is never left half-written (a crash or power cut mid-save): write a temporary
+    file, then swap it in. backup: keep the previous good version as <name>.bak first."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    if backup and path.exists():
+        try:
+            json.loads(path.read_text(encoding="utf-8"))   # only a file that still reads is worth keeping
+            os.replace(path, path.with_name(path.name + ".bak"))
+        except (OSError, ValueError):
+            pass
+    os.replace(tmp, path)
+
+
 def load_json(path: Path) -> dict | None:
+    """A saved JSON object. A damaged file is set aside as <name>.broken (so the next save can't wipe
+    what's in it unseen) and the last good copy (<name>.bak) is used instead, if there is one."""
     if not path.exists():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as err:
-        print(f"Could not read {path.name} ({err}); using defaults.")
-        return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+        err = "not a JSON object"
+    except (OSError, ValueError) as e:
+        err = str(e)
+    bak = path.with_name(path.name + ".bak")
+    try:
+        os.replace(path, path.with_name(path.name + ".broken"))
+    except OSError:
+        pass
+    try:
+        data = json.loads(bak.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            shutil.copyfile(bak, path)
+            print(f"{path.name} was damaged ({err}) - using the last good copy; the damaged one is "
+                  f"{path.name}.broken")
+            return data
+    except (OSError, ValueError):
+        pass
+    print(f"Could not read {path.name} ({err}); using defaults. The damaged file is kept as {path.name}.broken")
+    return None
 
 
 def load_profiles() -> dict:
@@ -1186,7 +1221,7 @@ def load_profiles() -> dict:
 
 
 def save_profiles(profiles: dict, quiet: bool = False) -> None:
-    PROFILES_FILE.write_text(json.dumps(profiles, indent=2), encoding="utf-8")
+    write_atomic(PROFILES_FILE, json.dumps(profiles, indent=2), backup=True)
     if not quiet:
         print(f"Saved to {PROFILES_FILE.name}")
 
@@ -1203,7 +1238,7 @@ def load_settings() -> dict:
 
 
 def save_settings(settings: dict) -> None:
-    SETTINGS_FILE.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    write_atomic(SETTINGS_FILE, json.dumps(settings, indent=2), backup=True)
 
 
 def describe(name: str, p: dict) -> str:
@@ -1283,6 +1318,11 @@ class Engine:
         """Off cooldown: from the skill bar icons when readable, else from the listed cooldown."""
         since = now - self.last_used.get(key, float("-inf"))
         cd = self.p["cooldowns"].get(key, 0.0)
+        for pair, wait in self.p.get("lock_after", {}).items():
+            # the game ignores this key for a moment right after some other skill (learned per pair, '5>2')
+            before, _, after = pair.partition(">")
+            if after == key and now - self.last_used.get(before, float("-inf")) < float(wait):
+                return False
         icons = (state or {}).get("ready")
         if icons and key in icons and key not in self.icon_ignore:
             # The skill bar shows the real cooldown (haste included). Haste can at most
@@ -1317,8 +1357,10 @@ class Engine:
     def _gap(self, state: dict | None) -> float:
         enabled, smart_gap = self.smart()
         if enabled and state and state.get("ready"):
-            return smart_gap + self.extra()  # the skill bar says when things are ready: short wait
-        return self.p["gap"] + self.extra()
+            gap = smart_gap + self.extra()  # the skill bar says when things are ready: short wait
+        else:
+            gap = self.p["gap"] + self.extra()
+        return gap
 
     def step(self, state: dict | None = None, only: list[str] | None = None) -> float:
         """Press at most one key (limited to `only` if given). Returns how long to wait next."""
@@ -2345,7 +2387,7 @@ class GlyphReader:
             with self.lock:
                 body = json.dumps({"v": self.VERSION, "glyphs": self.glyphs}, separators=(",", ":"))
                 self.dirty = False
-            self.path.write_text(body, encoding="utf-8")
+            write_atomic(self.path, body)
         except OSError:
             pass
 
@@ -3296,6 +3338,10 @@ def snap_name(name: str, known=None) -> str | None:
     known = KNOWN_ITEM_NAMES if known is None else known
     if len(name) < 6 or name in known:
         return None
+    # the item's icon read as a few junk characters in front ("e', King Alteon Pet")
+    m = re.match(r"^(\S{1,3})\s+(.+)$", name)
+    if m and re.search(r"[^\w]", m.group(1)) and m.group(2) in known:
+        return m.group(2)
     key = f"{len(known)}|{name}"
     if key in _snap_cache:
         return _snap_cache[key]
@@ -3331,7 +3377,7 @@ def load_name_fixes(path: Path) -> None:
 
 def save_name_fixes(path: Path) -> None:
     try:
-        path.write_text(json.dumps(dict(sorted(DROP_NAME_FIXES.items())), indent=1), encoding="utf-8")
+        write_atomic(path, json.dumps(dict(sorted(DROP_NAME_FIXES.items())), indent=1))
     except OSError:
         pass
 
@@ -3802,7 +3848,7 @@ class ItemTracker:
     def save(self) -> None:
         if self.path is not None and self.dirty:
             try:
-                self.path.write_text(json.dumps(self.db, indent=1, ensure_ascii=False), encoding="utf-8")
+                write_atomic(self.path, json.dumps(self.db, indent=1, ensure_ascii=False), backup=True)
                 self.dirty = False
             except OSError:
                 pass
@@ -4955,6 +5001,9 @@ class App:
         self.key_checks: dict[str, list[tuple[float, bool]]] = {}   # key -> [(time, press showed up)]
         self.cd_floor: dict[str, tuple[float, float]] = {}          # key -> (raised to, when): not lowered for 15 min
         self.target_change_at = -1e9   # when the target last died / vanished / changed (presses then may not go off)
+        self.press_hist: list[tuple[float, str, bool]] = []   # checked skill presses: (pressed at, key, went off)
+        self.lock_checks: dict[str, list[tuple[float, float, bool]]] = {}  # '5>2' -> presses of 2 right after 5
+        self.lock_ok: dict[str, int] = {}                      # '5>2' -> such presses in a row that went off
         self.quests = QuestTracker()
         self.rates = RateTracker()
         self.press_checks: list[dict] = []     # skill presses waiting to show up on the skill bar
@@ -5149,20 +5198,63 @@ class App:
         for c in self.press_checks:
             age = now - c["t"]
             if age >= 0.15 and c["key"] in icons and not icons[c["key"]]:
-                self._press_result(True, c["key"])
+                self._press_result(True, c["key"], c["t"])
                 self.cd_learner.pressed(c["key"], c["t"])
-            elif age > 1.8:
-                # the target died / changed right after the press: the game ignored it, not a lost key
-                if state and state.get("target") and icons and self.target_change_at < c["t"] - 0.3:
-                    self._press_result(False, c["key"])
+            elif age > 2.6:
+                # the target died / changed right after the press, or is at 0 HP playing its death: the game
+                # ignored the press, the key wasn't lost (waits 2.6s so a death just after it is seen first)
+                thp = state.get("thp") if state else None
+                if state and state.get("target") and icons and self.target_change_at < c["t"] - 0.3 \
+                        and not (thp is not None and thp <= 5):
+                    self._press_result(False, c["key"], c["t"])
             else:
                 keep.append(c)
         self.press_checks = keep[-10:]
 
     MISS_WINDOW = 300.0   # a key that misses 3+ times (30%+ of its presses) in 5 minutes gets +0.5s cooldown
 
-    def _press_result(self, ok: bool, key: str) -> None:
+    LOCK_MAX = 1.5     # a press this soon after another skill went off may be ignored by the game (busy)
+    LOCK_LOWER_AFTER = 30
+
+    def _lock_check(self, ok: bool, key: str, t: float, now: float) -> str | None:
+        """Was this press right after another skill that went off? The game ignores some skills for a
+        moment right after certain others (with LOO: 2 right after 5, while 4 right after 5 is fine).
+        Learns that wait per pair ('5>2'). Returns the earlier skill's key when this press was ignored
+        because of it (not a lost key, not a cooldown problem)."""
+        prev = next(((pt, pk) for pt, pk, pok in reversed(self.press_hist) if pt < t and pok), None)
+        if prev is None or prev[1] == key or t - prev[0] >= self.LOCK_MAX:
+            return None
+        pk, d = prev[1], t - prev[0]
+        pair = f"{pk}>{key}"
+        hist = [x for x in self.lock_checks.get(pair, []) if now - x[0] <= 600] + [(now, d, ok)]
+        self.lock_checks[pair] = hist[-12:]
+        cur = float(self.p.get("lock_after", {}).get(pair, 0) or 0)
+        if ok:
+            self.lock_ok[pair] = self.lock_ok.get(pair, 0) + 1
+            if cur and self.lock_ok[pair] >= self.LOCK_LOWER_AFTER:
+                self.lock_ok[pair] = 0
+                self.commands.put(f"_lock {pair} {round(cur - 0.1, 2)}")   # try a little shorter again
+            return None
+        self.lock_ok[pair] = 0
+        misses = [x for x in hist if not x[2]]
+        if len(misses) >= 3 and len(misses) >= 0.5 * len(hist):
+            new = min(self.LOCK_MAX, round(max(x[1] for x in misses) + 0.25, 2))
+            if new > cur:
+                self.commands.put(f"_lock {pair} {new}")
+                self.lock_checks[pair] = []
+        return pk
+
+    def _press_result(self, ok: bool, key: str, t: float | None = None) -> None:
         now = time.monotonic()
+        if t is not None:
+            busy = self._lock_check(ok, key, t, now)
+            self.press_hist = (self.press_hist + [(t, key, ok)])[-20:]
+            if busy:   # ignored because skill `busy` had just gone off: retry soon, no cooldown change
+                self.log.event("dropped_press", self.game_class, f"{key} after {busy}")
+                if now - self.retry_at.get(key, -1e9) > 10:
+                    self.retry_at[key] = now
+                    self.engine.last_used.pop(key, None)
+                return
         self.press_recent = (self.press_recent + [ok])[-20:]
         hist = [(t, o) for t, o in self.key_checks.get(key, []) if now - t <= self.MISS_WINDOW] + [(now, ok)]
         self.key_checks[key] = hist
@@ -5718,7 +5810,9 @@ class App:
             lines.append(f"Chat box sends to: {channel}")
         if self.chat_recent:
             lines.append("Last chat read: " + self.chat_plain(self.chat_recent[-1])[:120])
-        lines.append(f"Cooldowns: " + " ".join(f"{k}={v:g}" for k, v in sorted(self.p.get('cooldowns', {}).items())))
+        lines.append(f"Cooldowns: " + " ".join(f"{k}={v:g}" for k, v in sorted(self.p.get('cooldowns', {}).items()))
+                     + ("" if not self.p.get("lock_after") else " \u00b7 wait after: "
+                        + " ".join(f"{k} {v:g}s" for k, v in sorted(self.p["lock_after"].items()))))
         if self.health or self.reader_errors:
             lines.append("Health: " + (self.health_text(self.health[-1]) if self.health else "not measured yet")
                          + (f" \u00b7 {self.reader_errors} screen reading errors (logs/crash.txt)" if self.reader_errors else ""))
@@ -7501,6 +7595,23 @@ class App:
                 save_profiles(self.profiles, quiet=True)
                 self.log.event("cd_raise", self.game_class, f"{key}: {old:g} -> {new:g}")
                 self.say(f"Skill {key} keeps not going off - cooldown {old:g}s -> {new:g}s (saved to this setup)")
+            elif cmd == "_lock":
+                key, value = args[0], float(args[1])
+                smart_gap = float(self.settings.get("smart_gap", 0.5))
+                locks = self.p.setdefault("lock_after", {})
+                old = float(locks.get(key, 0) or 0)
+                if value <= smart_gap + 0.05:
+                    locks.pop(key, None)
+                else:
+                    locks[key] = round(value, 2)
+                if not locks:
+                    self.p.pop("lock_after", None)
+                save_profiles(self.profiles, quiet=True)
+                self.log.event("skill_lock", self.game_class, f"{key}: {old:g} -> {locks.get(key, 0):g}")
+                if value > old:
+                    before, _, after = key.partition(">")
+                    self.say(f"The game ignores skill {after} right after skill {before} - waiting "
+                             f"{value:g}s between them (saved to this setup)")
             elif cmd == "_cdlower":
                 key = args[0]
                 base = self.p.get("cd_base", {}).get(key)
@@ -7646,6 +7757,7 @@ class App:
                 elif args and args[0].lower() == "clear":
                     self.p["cooldowns"] = {}
                     self.p.pop("cd_base", None)
+                    self.p.pop("lock_after", None)
                 elif args and args[0].lower() == "learned":
                     if not self.learned:
                         print("No recording with repeated skills yet - record first.")

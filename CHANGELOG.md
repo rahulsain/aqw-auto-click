@@ -2,6 +2,35 @@
 
 Newest first. The version is `APP_VERSION` in `auto_skills.py`; release tags are `v<version>`.
 
+## v1.1.2 - skill presses timed to the game, safe saves
+
+Update with `update` (or `!aqw update`).
+
+### Fixes
+- **Skills pressed too soon after another one.** In smart mode a skill was pressed every ~0.6s, and the
+  game ignores some skills pressed that soon after certain others (with LOO, skill 2 right after skill 5
+  was dropped 8 times out of 9, while skill 4 right after skill 5 was fine). Those presses were taken
+  for lost keys and kept raising skill 2's cooldown (8s -> 9.5s in 4 minutes). The helper now learns,
+  per pair of skills, how long to wait between them (saved in the setup as `lock_after`, e.g.
+  `5>2: 0.87`, shown in `status`; other skills can still go in between), and such a press is retried
+  and never changes a cooldown.
+- **Presses on a dying target:** a press while the target is at 0 HP (its death animation) or that dies
+  within ~2.5s isn't counted as missed any more (v1.1.1 only covered deaths within ~1.8s).
+- **Junk in front of drop names:** an item's icon read as a few characters (`e', King Alteon Pet`) made
+  a second, fake item; the junk is now taken off when the rest is an item you know.
+- **Damaged settings no longer wipe your setup.** Settings, setups and item counts are now saved
+  safely (written to a temporary file, then swapped in), the last good copy is kept as `.bak`, and a
+  damaged file (cut off by a power cut, or edited by hand) is set aside as `.broken` while the last good
+  copy is used. Before, a damaged `screen_settings.json` fell back to the defaults and the next save
+  overwrote it, losing the webhook, bot and pairing; one that wasn't a JSON object stopped the helper.
+
+### Checked for real
+- `update` from v1.1.0 to the published v1.1.1, both as exe and from source: downloaded, checked
+  against SHA256SUMS.txt, installed, settings untouched, old version kept.
+- The supervisor with a helper that crashes at start: restarted it 3 times, then stopped and kept all
+  4 errors in `logs/crash.txt`.
+- About 15 minutes of LOO farming: no missed presses, no cooldown raised.
+
 ## v1.1.1 - fixes from a day of real play, crash safety, any window size
 
 From v1.1.0 on, update with `update` (or `!aqw update`); no unzipping needed.

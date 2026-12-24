@@ -54,6 +54,9 @@ Files the helper writes next to itself (or next to the .exe), never committed: `
 
 ## How `auto_skills.py` is laid out (top to bottom)
 
+- **Saving user files**: always `write_atomic(path, text, backup=...)` (temp file + swap; `backup=True`
+  keeps `<name>.bak`), and read settings / setups with `load_json` (a damaged file becomes `.broken` and
+  the `.bak` is used). Never `write_text` straight over a user file.
 - **Settings / constants**: `APP_VERSION`, `FROZEN` (running as exe), `HERE` (folder for user files:
   next to the script, or next to the exe), `DEFAULT_SETTINGS`, `DEFAULT_PROFILES` and class data.
 - **Win32 via ctypes**: `SendInput` keys and mouse, `PostMessage` background keys (`bg` send mode),
@@ -115,7 +118,9 @@ Files the helper writes next to itself (or next to the .exe), never committed: `
   errors (logged, carries on). Only `CRASH_CODE` restarts: other exit codes (agreement declined, bad
   profile name) end the supervisor as before.
 - **Press checks and cooldowns**: `verify_presses` ignores a press when the target died / changed right
-  after it (`target_change_at`) or was nearly dead; `_cdmiss` keeps the old value in the profile's
+  after it (`target_change_at`) or was nearly dead / at 0 HP; a press ignored because another skill had
+  just gone off is learned per pair by `_lock_check` (profile `lock_after`, e.g. `"5>2": 0.87`, used in
+  `Engine._cooled`) and never raises a cooldown; `_cdmiss` keeps the old value in the profile's
   `cd_base`, `_maybe_lower_cd` / `_cdlower` walk it back, `cd reset` restores it. `repair_cooldowns` (once,
   `cd_fix_done`) undoes raises older versions logged as `cd_raise`.
 - **Health**: `sample_health` (with each 5-minute checkpoint) logs `process_memory_mb()` for the helper
