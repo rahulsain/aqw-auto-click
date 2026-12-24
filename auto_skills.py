@@ -80,7 +80,7 @@ WINDOW_TITLE_CONTAINS = "AQWorlds"  # the game window's title contains this
 #             working when another window is in front (don't MINIMIZE the game)
 #   "bgchar"- like "bg" but also posts a character message, for games that need it
 SEND_MODE = "focus"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 FROZEN = bool(getattr(sys, "frozen", False))   # running as AQW-Helper.exe (PyInstaller), not as a script
 # Your files (settings, profiles, items, logs, wiki cache) live next to the script - or next to the .exe
 HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -782,6 +782,8 @@ SKILL_SLOTS = {"1": 367.0, "2": 412.2, "3": 457.4, "4": 502.7, "5": 547.9, "6": 
 SKILL_Y, SKILL_HALF = 512.5, 11.0
 # The stage's class-name line ("Void Highlord, Rank 10") under your name.
 CLASS_TEXT_BOX = (92, 35, 205, 48)
+# Your character's name, just above the class line.
+NAME_TEXT_BOX = (92, 22, 205, 36)
 # Where item pop-ups like "Bonecastle Token x 8" appear (above the skill bar).
 DROP_TEXT_BOX = (330, 448, 630, 488)
 
@@ -1542,7 +1544,8 @@ class Stats:
         return n / t * 3600 if t >= 60 else 0.0
 
     def kills_per_hour(self) -> float:
-        return self.per_hour(self.kills)
+        """Kills per hour incl. AoE kills (as Discord and compare show it; AoE is most kills when farming)."""
+        return self.per_hour(self.kills + self.aoe)
 
     def summary(self) -> str:
         presses = " ".join(f"{k}x{v}" for k, v in sorted(self.presses.items())) or "none"
@@ -2016,6 +2019,13 @@ def read_class_text(frame: Frame | None = None) -> str | None:
     return read_stage_text(CLASS_TEXT_BOX, frame) or None
 
 
+def read_name_text(frame: Frame | None = None) -> str | None:
+    """Your character's name from the top left (OCR reads '_' as a space: 'NOVA SEVEN')."""
+    text = read_stage_text(NAME_TEXT_BOX, frame)
+    text = " ".join((text or "").split())
+    return text if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _'.-]{1,24}", text) else None
+
+
 # 'Name x 3', also with the gold AC logo after it read as '&' / 'Ac' ('Cafe Wall TV x 3 &')
 # 'Name x 3', also with the gold AC logo after it read as junk ('x 3 &', 'x 4 AD', "x 2 It'") and
 # the amount with letters for digits ('x IO' = 10)
@@ -2339,8 +2349,14 @@ def chat_colours(frame: Frame, box: tuple, first_px: int) -> tuple[str, str]:
     return f, main
 
 
+UNKNOWN_ROOM = "room not read"   # sessions logged before the room label was read
+
+
 CHAT_WHO_RE = re.compile(r"(?:\[?[A-Za-z0-9 _'.-]{1,30}\]\s*)?[A-Za-z0-9][A-Za-z0-9 _'.-]{0,24}")
 CHAT_TAG_RE = re.compile(r"^\s*[\[(|{]?\s*guild", re.I)
+# AQW whispers are one pink row: 'From name: text' (to you) / 'To name: text' (yours). OCR reads 'From'
+# as 'Frot-II' / 'Frorn' and sometimes drops 'To' altogether ('nova seven: hi').
+WHISPER_RE = re.compile(r"^\s*(?:(fr\S{0,5}|t[o0])\s+)?([A-Za-z0-9][A-Za-z0-9 _'.-]{0,24}?)\s*:\s*(.*)$", re.I)
 
 
 def chat_messages(rows: list[tuple[str, float, float, str, str]]) -> list[dict]:
@@ -2359,6 +2375,9 @@ def chat_messages(rows: list[tuple[str, float, float, str, str]]) -> list[dict]:
             continue
         if first == "w" or CHAT_TAG_RE.match(text):   # a white name, or a green '[Guild]' tag before it
             msgs.append({"main": main, "text": text})
+        elif first == "p" and WHISPER_RE.match(text) and (
+                re.match(r"^\s*(?:fr\S{0,5}|t[o0])\s", text, re.I) or not msgs or msgs[-1]["main"] != "p"):
+            msgs.append({"main": "p", "text": text, "whisper": True})   # 'From name: ...' / 'To name: ...'
         elif first in ("c", "y", ""):
             msgs.append({"main": "c", "text": text})   # game message (or unreadable): a break
         elif msgs and msgs[-1]["main"] == first:
@@ -2370,9 +2389,18 @@ def chat_messages(rows: list[tuple[str, float, float, str, str]]) -> list[dict]:
         text = m["text"]
         if not chan:
             continue
+        if m.get("whisper"):
+            w = WHISPER_RE.match(text)
+            if not w or not w.group(3).strip():
+                continue
+            sent = bool(w.group(1)) and w.group(1)[0].lower() == "t" or not w.group(1)
+            out.append({"chan": "whisper", "who": fix_chat_name(w.group(2).strip()), "text": fix_chat_text(w.group(3)),
+                        "server": "", "via": "", "dir": "to" if sent else "from"})
+            continue
         if chan == "guild" or re.match(r"^\[?\s*guild\b", text, re.I):
             chan = "guild"
             text = re.sub(r"^\s*[\[(|{]?\s*guild\s*[\])|}1lIH]?\s*", "", text, flags=re.I)
+        text = re.sub(r"^[\s'`\"\u2018\u2019\u201c\u201d.,;~-]+(?=[A-Za-z0-9\[])", "", text)   # "'Pocket123: xD"
         who, sep, said = text.partition(":")
         if not sep or not said.strip() or not CHAT_WHO_RE.fullmatch(who.strip()):
             continue   # not 'Name: message' (or a misread / two rows run together)
@@ -2419,9 +2447,10 @@ def strip_chat_symbols(text: str) -> str:
 
 
 def fix_chat_name(who: str) -> str:
-    """Digits in a name read as letters / split by a space: 'Secretl 23' -> 'Secret123'."""
-    # 'Secretl 23': an 'l' after a consonant ('tl' ends no name), not 'Raizel 7' / 'Carl 2' / 'Bill 2'
+    """Digits in a name read as letters / split by a space: 'Pocketl 23' -> 'Pocket123'."""
+    # 'Pocketl 23': an 'l' after a consonant ('tl' ends no name), not 'Raizel 7' / 'Carl 2' / 'Bill 2'
     who = re.sub(r"(?<=[bcdfghjkmnpqstvwxzBCDFGHJKMNPQSTVWXZ0-9])l(?=\s?\d)|(?<=[a-z0-9])[I|](?=\s?\d)", "1", who)
+    who = re.sub(r"(?<=[A-Za-z])l (?=\d\d)", "1", who)   # 'lunarwavol 23': the space shows a split '123'
     who = re.sub(r"(?<=\d)[lI|](?=\d|\s|$)", "1", who)                    # '12l' -> '121'
     who = re.sub(r"(?<=\d)[oO](?=\d)", "0", who)
     return re.sub(r"(?<=\d) (?=\d)", "", who)                               # '1 23' -> '123'
@@ -2466,7 +2495,7 @@ def remember_chat_names(msgs: list[dict], now: float | None = None) -> list[dict
     for m in msgs:
         reads[m["who"].lower()] = reads.get(m["who"].lower(), 0) + 1
         as_read.setdefault(m["who"].lower(), m["who"])
-    for m in msgs:
+    for i, m in enumerate(msgs):
         who = m["who"]
         mine = _chat_names.get(who.lower(), [who, 0, now])[1] + reads[who.lower()]
         best, best_n = None, 0
@@ -2479,6 +2508,15 @@ def remember_chat_names(msgs: list[dict], now: float | None = None) -> list[dict
             if count > mine or (count == mine and misread_of(who, other)):
                 if best is None or count > best_n:
                     best, best_n = other, count
+        if not best and re.fullmatch(r"\d{1,4}", who):
+            # '23': the scene covered the front of 'Pocket123' - take the name that ends in those digits
+            ends = {(_chat_names[k][0] if k in _chat_names else as_read[k]) for k in set(_chat_names) | set(reads)}
+            ends = [o for o in ends if len(o) > len(who) + 2 and o.endswith(who)]
+            near = [msgs[j]["who"] for j in (i - 1, i + 1) if 0 <= j < len(msgs) and msgs[j]["who"] in ends]
+            if near:
+                best = near[0]    # the line next to it (the same speaker going on)
+            elif len(ends) == 1:
+                best = ends[0]
         if best:
             m["who"] = best
     for m in msgs:
@@ -2561,7 +2599,7 @@ class ChatMirror:
 
     @staticmethod
     def key(msg: dict) -> str:
-        return re.sub(r"[^a-z0-9]", "", (msg["who"] + msg["text"]).lower())
+        return msg.get("dir", "") + re.sub(r"[^a-z0-9]", "", (msg["who"] + msg["text"]).lower())
 
     @staticmethod
     def same(a: str, b: str) -> bool:
@@ -2896,6 +2934,8 @@ class ItemTracker:
         self.first_look: float | None = None    # first time the drop box could be read
         self.glimpsed: dict[str, float] = {}    # row key -> first time the row was seen in any form
         self.box_low: dict[str, int] = {}       # looks in a row an amount read lower than before
+        self.box_reset: dict[str, float] = {}   # row back lower after being out of sight -> since when
+        self.RESET_WAIT = 20.0                   # a lower amount like '112' -> '1' must hold this long
         self.STEP_MAX = 5                        # most one look can add to a row (one or two kills)
         self.recent: dict[tuple, float] = {}
         self.dirty = getattr(self, "dirty", False)  # True if _tidy_db merged something
@@ -3038,7 +3078,22 @@ class ItemTracker:
                     continue
             prev_seen = self.box_seen.get(name)
             self.box_seen[name] = now
-            if last is not None and last > 0 and qty < last and prev_seen is not None and now - prev_seen < 3.0:
+            low = last is not None and last > 0 and qty < last
+            acc = self.accepted.get(name)
+            mine = bool(acc) and now - acc[1] < 300   # the helper accepted / declined this row itself
+            if low and name in self.box_reset and not mine:
+                if now - self.box_reset[name] < self.RESET_WAIT and digits_lost(str(last), str(qty)):
+                    continue   # still looks like '112' with digits lost: wait (nothing counted)
+                # lower for a while, or now a different number: emptied in the game and dropped again
+                self.box_reset.pop(name, None)
+                self.box_low.pop(name, None)
+            elif low and not mine and digits_lost(str(last), str(qty)) and (
+                    prev_seen is None or now - prev_seen >= 3.0):
+                # back after being out of sight (the list moved, a pop-up) and lower in a lost-digits way
+                # ('112' read as '1', then '11'): don't count it as emptied + refilled until it holds
+                self.box_reset[name] = now
+                continue
+            elif last is not None and last > 0 and qty < last and prev_seen is not None and now - prev_seen < 3.0:
                 # lower while the row never left the screen: a misread ('x 10' read as 'x 1') - amounts
                 # only go down when you accept/decline, and then the row disappears. If the lower amount
                 # holds for several looks, the old one was the misread: take it quietly (no drop counted).
@@ -3047,8 +3102,9 @@ class ItemTracker:
                     self.box_last[name] = qty
                     self.box_low.pop(name, None)
                 continue
+            else:
+                self.box_reset.pop(name, None)
             self.box_low.pop(name, None)
-            acc = self.accepted.get(name)
             if acc and qty == acc[0] and now - acc[1] < self.BOX_STALE:
                 continue  # the box we just accepted, still on screen for a moment
             if last is None:
@@ -3467,7 +3523,7 @@ def read_sessions(folder: Path) -> list[dict]:
             continue
         if not rows:
             continue
-        running, since, run, room = False, 0.0, 0.0, "?"
+        running, since, run, room = False, 0.0, 0.0, UNKNOWN_ROOM
         sess = {"file": path.name, "start": rows[0]["time"], "day": rows[0]["time"][:10], "kills": 0, "deaths": 0,
                 "potions": 0, "drops": {}, "kills_t": [], "classes": [], "per_class": {},
                 "aoe": 0, "drops_t": [], "deaths_t": [], "disc_t": [], "presses": {}, "per_room": {},
@@ -3646,6 +3702,20 @@ def server_clock(utc_ts: float | None = None) -> tuple[str, float]:
     return time.strftime("%Y-%m-%d", g), 86400.0 - (g.tm_hour * 3600 + g.tm_min * 60 + g.tm_sec)
 
 
+EQUIP_WORDS = {"sword", "dagger", "axe", "mace", "staff", "wand", "polearm", "gun", "bow", "gauntlet", "whip",
+               "scythe", "armor", "class", "helm", "cape", "pet", "ground", "necklace", "misc-weapon"}
+
+
+def wiki_max_stack(page: dict) -> int | None:
+    """How many of an item fit in one stack, from a wiki page: its 'Max Stack' when given, 1 for gear
+    (weapons, armor, helms, capes, pets), None when unknown."""
+    stack = page.get("stack")
+    if isinstance(stack, int) and stack > 0:
+        return stack
+    words = {str(t).lower() for t in page.get("tags", [])} | {str(page.get("type", "")).lower()}
+    return 1 if words & EQUIP_WORDS else None
+
+
 def item_class_rows(folder: Path, item: str, days: int = 90) -> list[dict]:
     """Where and with which class an item dropped fastest for you: per (class, room) qty and per hour."""
     cutoff = time.strftime("%Y-%m-%d", time.localtime(time.time() - days * 86400))
@@ -3709,7 +3779,7 @@ def week_report(folder: Path, now: float | None = None, goals: list[str] | None 
         for n, q in x["drops"].items():
             items[n] = items.get(n, 0) + q
     best = sorted(((a["kills"] / a["time"] * 3600, cls, room, a["time"]) for (cls, room), a in farms.items()
-                   if a["time"] >= 300 and cls != "?" and room != "?"), reverse=True)[:3]
+                   if a["time"] >= 300 and cls != "?" and room != UNKNOWN_ROOM), reverse=True)[:3]
     if best:
         lines += ["", "**Best farms** (kills per hour)"]
         lines += [f"\u2022 {room} \u00b7 {cls} \u00b7 **{kph:.0f}/h** ({fmt_time(t)})" for kph, cls, room, t in best]
@@ -3827,7 +3897,8 @@ def compare_lines(folder: Path, days: int = 14) -> list[str]:
     for r in rows:
         best.setdefault(r["room"], r["class"])
     for r in rows:
-        mark = "  <- best" if best[r["room"]] == r["class"] and sum(x["room"] == r["room"] for x in rows) > 1 else ""
+        mark = "  <- best" if (best[r["room"]] == r["class"] and r["room"] != UNKNOWN_ROOM
+                               and sum(x["room"] == r["room"] for x in rows) > 1) else ""
         lines.append(f"{r['room'][:16]:<16}  {r['class'][:9]:<9}  {fmt_time(r['time']):>8}  {r['kph']:>7.0f}  "
                      f"{r['dph']:>7.0f}  {r['deaths']:>6}{mark}")
     return lines
@@ -3874,7 +3945,7 @@ def history_lines(folder: Path, days: int = 7) -> list[str]:
     for sess in read_sessions(folder):
         d = by_day.setdefault(sess["day"], {"run": 0.0, "kills": 0, "deaths": 0, "drops": {}, "sessions": 0})
         d["run"] += sess["run"]
-        d["kills"] += sess["kills"]
+        d["kills"] += sess["kills"] + sess.get("aoe", 0)   # incl. AoE kills, like '!aqw history' and compare
         d["deaths"] += sess["deaths"]
         d["sessions"] += 1
         for k, v in sess["drops"].items():
@@ -3891,7 +3962,7 @@ def history_lines(folder: Path, days: int = 7) -> list[str]:
         for k in total:
             total[k] += d[k]
     lines.append(f"Last {min(days, len(by_day))} day(s): running {fmt_time(total['run'])}, "
-                 f"{total['kills']} kills, {total['deaths']} deaths")
+                 f"{total['kills']} kills (incl. AoE), {total['deaths']} deaths")
     return lines
 
 
@@ -4201,6 +4272,7 @@ class App:
         self.last_key = ""
         self.last_msg = ""
         self.class_text = ""
+        self.name_try = ""                     # character name read once from the game, waiting for a second read
         self.export_code = ""
         # target / kill tracking
         self.last_target_hp: float | None = None
@@ -4279,6 +4351,7 @@ class App:
         self.chat_mirror = ChatMirror()
         from collections import deque
         self.chat_recent = deque(maxlen=30)    # last chat lines read (any channel), for '!aqw chat'
+        self.chat_screen: list[dict] = []      # the chat lines on screen at the last look (old ones too)
         self.chat_out: list[dict] = []         # chat lines waiting to go to Discord
         self.chat_sent_at = 0.0
         self.last_typed = 0.0
@@ -4307,7 +4380,11 @@ class App:
         return self.p.get("class") or self.engine.name
 
     def say(self, msg: str) -> None:
-        print(msg)
+        try:
+            print(msg)
+        except UnicodeEncodeError:   # a console that can't show emoji (old code page): show the rest
+            enc = getattr(sys.stdout, "encoding", None) or "ascii"
+            print(msg.encode(enc, "replace").decode(enc, "replace"))
         self.last_msg = msg
 
     def can_post(self) -> bool:
@@ -4690,7 +4767,7 @@ class App:
         waits = self.waits[-50:]
         return (f"no target {self.dt_none / total:.0%} of the time"
                 + (f" | {sum(gaps) / len(gaps):.1f}s between kills" if gaps else "")
-                + (f" | ~{sum(waits) / len(waits):.1f}s waiting for the next enemy" if waits else ""))
+                + (f" | about {sum(waits) / len(waits):.1f}s waiting for the next enemy" if waits else ""))
 
     DOWNTIME_HINT = 0.4   # no target this share of the time (10+ min in a room) -> suggest another room
 
@@ -5073,6 +5150,8 @@ class App:
         if sub in ("accept", "decline", "reject", "take"):
             action = "decline" if sub in ("decline", "reject") else "accept"
             title, lines = self.drop_command(action, rest, self.box_numbered)
+            self.say(f"Discord: {title.replace('**', '')}" + "".join(
+                "\n  " + ln.replace("**", "").replace("`", "") for ln in lines[:10]))   # shown here too
             body = self.bot_text(("\U0001F4E6 " if not title.startswith("\u26A0") else "") + title, lines)
             return body, None
         if sub in ("quests", "quest", "q"):
@@ -5195,6 +5274,9 @@ class App:
                                  "(`!aqw advice off|on|discord`)."]), None
         if sub == "chat":
             lines = [self.chat_line(m) for m in list(self.chat_recent)[-15:]]
+            if not lines and self.chat_screen:
+                lines = ["Nothing new since the helper started. On screen now:"] + [
+                    self.chat_line(m) for m in self.chat_screen[-15:]]
             return self.bot_text("\U0001F4AC Chat read lately", lines or ["No chat read yet."]), None
         if sub == "mirror":
             mode = parse_mirror(rest)
@@ -5419,7 +5501,7 @@ class App:
 
     def box_value(self, rows: list[tuple[str, int]]) -> dict:
         """Gold the drop box sells for (wiki sellback x qty, from the cache); AC items and unknown ones counted."""
-        out = {"gold": 0, "ac": 0, "unknown": 0, "top": []}
+        out = {"gold": 0, "ac": 0, "unknown": 0, "top": [], "kept": {}}
         for n, q in rows:
             page = self.wiki.cached(n) if self.wiki_on() else None
             if page is None and self.wiki_on():
@@ -5431,8 +5513,13 @@ class App:
             elif page.get("sell_gold") is None:
                 out["unknown"] += 1
             else:
-                out["gold"] += int(page["sell_gold"]) * max(1, q)
-                out["top"].append((int(page["sell_gold"]) * max(1, q), n, q))
+                units = max(1, q)
+                cap = wiki_max_stack(page)
+                if cap:
+                    units = min(units, cap)   # 'Brutal Battle Blades x122' in the box is still one sword
+                    out["kept"][n] = units
+                out["gold"] += int(page["sell_gold"]) * units
+                out["top"].append((int(page["sell_gold"]) * units, n, q))
         out["top"].sort(reverse=True)
         return out
 
@@ -5450,7 +5537,8 @@ class App:
             extra.append(f"{v['unknown']} not looked up")
         lines = [first + (f" ({' \u00b7 '.join(extra)})" if extra else "")]
         if full:
-            lines += ["", "**Worth the most**"] + [f"\u2022 {n} x{q}: {g:,} gold" for g, n, q in v["top"][:3]]
+            lines += ["", "**Worth the most**"] + [f"\u2022 {n} x{q}: {g:,} gold" + (
+                f" (only {v['kept'][n]} fits)" if v["kept"].get(n, q) < q else "") for g, n, q in v["top"][:3]]
             lines += ["", "Sellback from the AQW Wiki \u00b7 stacks may sell differently in the shop."]
         return lines
 
@@ -5501,7 +5589,7 @@ class App:
         if sub:
             s["chat_watch"] = words
             save_settings(s)
-        me = s.get("my_name") or "not known yet (send one `!aqw say` and it's learned)"
+        me = s.get("my_name") or "not read yet (it's read from the game's top left in a minute)"
         return [f"**Your name:** {me}",
                 "**Words:** " + (", ".join(words) if words else "none"),
                 "A chat line with your name or a word pings you on Discord, even with the mirror off."]
@@ -5526,15 +5614,34 @@ class App:
                 save_settings(self.settings)
                 self.say(f"Your character name is {m['who']} - chat lines with it ping you on Discord.")
 
+    def check_name(self, frame: Frame | None = None) -> None:
+        """Learn your character's name from the top left of the game (only while none is set): the
+        same name has to be read twice in a row."""
+        if self.settings.get("my_name"):
+            return
+        name = read_name_text(frame)
+        if not name:
+            return
+        if name.lower() != self.name_try.lower():
+            self.name_try = name
+            return
+        self.settings["my_name"] = name
+        save_settings(self.settings)
+        self.say(f"Your character name is {name} (read from the game) - chat lines with it ping you on Discord.")
+
     def chat_hit(self, m: dict) -> str:
-        """The watched word (or your name) a chat line says, '' if none. Your own lines never count."""
+        """The watched word (or your name) a chat line says, '' if none. Your own lines never count.
+        '_' and spaces count the same ('NOVA_SEVEN' / 'nova seven': OCR reads '_' as a space)."""
         s = self.settings
+
+        def norm(t: str) -> str:
+            return " ".join(t.lower().replace("_", " ").split())
         me = str(s.get("my_name", "") or "")
-        if me and m["who"].lower() == me.lower():
+        if me and norm(m["who"]) == norm(me):
             return ""
-        low = m["text"].lower()
+        low = norm(m["text"])
         for w in ([me] if me else []) + list(s.get("chat_watch", [])):
-            if w and re.search(r"(?<![a-z0-9])" + re.escape(w.lower()) + r"(?![a-z0-9])", low):
+            if w and re.search(r"(?<![a-z0-9])" + re.escape(norm(w)) + r"(?![a-z0-9])", low):
                 return w
         return ""
 
@@ -5999,6 +6106,7 @@ class App:
         if m["kind"] == "item" and base in (ok, no):
             action = "accept" if base == ok else "decline"
             done, problem = self.drop_action(action, [m["name"]])
+            self.react_said(action, done, problem)
             if done:
                 n, q = done[0]
                 self.bot_edit(api, mid, f"{ok if action == 'accept' else no} {'Accepted' if action == 'accept' else 'Declined'}"
@@ -6009,11 +6117,13 @@ class App:
             m["done_at"] = time.monotonic()
         elif m["kind"] == "all" and base == ok:
             done, problem = self.drop_action("accept", None)
+            self.react_said("accept all", done, problem)
             self.bot_edit(api, mid, f"{ok} Accepted {len(done)} items" + (f" \u00b7 \u26A0 {problem}" if problem else ""))
             self.finish_items(api, "accepted")
             m["done_at"] = time.monotonic()
         elif m["kind"] == "all" and base == self.REACT_SKIP and m.get("skip"):
             done, problem = self.drop_action("decline", list(m["skip"]))
+            self.react_said("decline skip", done, problem)
             self.bot_edit(api, mid, f"{self.REACT_SKIP} Declined {len(done)} SKIP item{'s' if len(done) != 1 else ''}"
                                     + (": " + ", ".join(f"{n} \u00d7{q}" for n, q in done[:8]) if done else "")
                                     + (f" \u00b7 \u26A0 {problem}" if problem else ""))
@@ -6035,12 +6145,18 @@ class App:
                 self.bot_edit(api, mid, f"Too late - tap {trash} again (take it off first) to decline everything.")
                 return
             done, problem = self.drop_action("decline", None)
+            self.react_said("decline all", done, problem)
             self.bot_edit(api, mid, f"{no} Declined {len(done)} items" + (f" \u00b7 \u26A0 {problem}" if problem else ""))
             self.finish_items(api, "declined")
             m["done_at"] = time.monotonic()
         with self.react_lock:
             if mid in self.react_msgs:
                 self.react_msgs[mid] = m
+
+    def react_said(self, what: str, done: list, problem: str | None) -> None:
+        """A line in the terminal for a Discord tap, like a typed command gets."""
+        items = ", ".join(f"{n} x{q}" for n, q in done[:8]) or "nothing"
+        self.say(f"Discord tap ({what}): {items}" + (f" - {problem}" if problem else ""))
 
     def finish_items(self, api, word: str) -> None:
         """After accept / decline all: the item messages are done too."""
@@ -6221,6 +6337,7 @@ class App:
                 self.say("Couldn't read the class name from the game.")
             return
         self.class_text = text
+        self.check_name()
         abbr = match_class(text)
         if force:
             self.say(f"In-game class: '{text}' -> " + (abbr or "no matching profile"))
@@ -6291,13 +6408,15 @@ class App:
             extra.append(f"via {m['via']}")
         tail = f" *({safe(' '.join(extra))})*" if extra else ""
         bell = "\U0001F514 " if m.get("hit") else ""
-        return f"{bell}{self.CHAT_ICONS.get(m['chan'], '')} **{safe(m['who'])}**{tail}: {safe(m['text'])}"
+        to = "you \u2192 " if m.get("dir") == "to" else ""
+        return f"{bell}{self.CHAT_ICONS.get(m['chan'], '')} {to}**{safe(m['who'])}**{tail}: {safe(m['text'])}"
 
     @staticmethod
     def chat_plain(m: dict) -> str:
         extra = " ".join(x for x in ((f"[{m['server']}]" if m.get("server") else ""),
                                        (f"via {m['via']}" if m.get("via") else "")) if x)
-        return f"{m['who']}" + (f" ({extra})" if extra else "") + f": {m['text']}"
+        to = "you -> " if m.get("dir") == "to" else ""
+        return f"{to}{m['who']}" + (f" ({extra})" if extra else "") + f": {m['text']}"
 
     def update_room(self, room: tuple | None, joined: tuple | None = None) -> None:
         """room = ('battleontown', 'battleontown-1', players) from the label; joined = the chat's
@@ -6343,6 +6462,7 @@ class App:
         now = time.monotonic() if now is None else now
         if msgs is None:
             return   # chat not readable on this look (bank open, ...)
+        self.chat_screen = [dict(m) for m in msgs]
         if mode == "off" or not self.can_post():
             mode = "none"   # still remembered for the chat command
         keep = mirror_channels(mode) if mode != "none" else set()
@@ -6359,7 +6479,7 @@ class App:
                 self.chat_out.append(m)
         if self.chat_out and now - self.chat_sent_at >= self.CHAT_EVERY:
             lines = [self.chat_line(m) for m in self.chat_out[-15:]]
-            whisper = any(m["chan"] == "whisper" or m.get("hit") for m in self.chat_out)
+            whisper = any((m["chan"] == "whisper" and m.get("dir") != "to") or m.get("hit") for m in self.chat_out)
             body = discord_payload("chat", "\n".join(lines), None, s.get("discord_ping", "") if whisper else "")
             body["embeds"][0]["footer"] = {"text": "Reply: !aqw say \u00b7 Guild: !aqw g \u00b7 Whisper: !aqw w <name> / !aqw r"}
             self.post(body)
@@ -6923,7 +7043,11 @@ class App:
                     self.kill_goal = self.stats.kills + int(args[0])
                     self.say(f"Will pause after {int(args[0])} more kills (at {self.kill_goal} total).")
             elif cmd == "chatlog":
-                for m in list(self.chat_recent)[-15:] or [{"chan": "", "who": "-", "text": "no chat read yet"}]:
+                shown = list(self.chat_recent)[-15:]
+                if not shown and self.chat_screen:
+                    print("  No new chat since the helper started. On screen now:")
+                    shown = self.chat_screen[-15:]
+                for m in shown or [{"chan": "", "who": "-", "text": "no chat read yet"}]:
                     print(f"  [{m['chan']}] {self.chat_plain(m) if m['chan'] else m['who'] + ': ' + m['text']}")
             elif cmd == "chatmirror":
                 mode = parse_mirror(args)
@@ -7176,7 +7300,10 @@ class App:
                 for ln in lines:
                     print(ln)
                 self.popup = (f"Class / room comparison - last {days} days", lines or ["No session logs yet."])
-                self.say(lines[2].strip() if len(lines) > 2 else "No session logs yet.")
+                # the table is printed above: the status line only (printing it again doubled a row)
+                self.last_msg = lines[2].strip() if len(lines) > 2 else "No session logs yet."
+                if not lines:
+                    print(self.last_msg)
             elif cmd == "hotkey":
                 action, key = args[0].lower(), args[1]
                 if action not in DEFAULT_HOTKEYS or key_vk(key) is None:
@@ -7291,7 +7418,9 @@ class App:
                 for ln in lines:
                     print(ln)
                 self.popup = (f"History - last {days} days", lines or ["No session logs yet."])
-                self.say(lines[-1] if lines else "No session logs yet.")
+                self.last_msg = lines[-1] if lines else "No session logs yet."
+                if not lines:
+                    print(self.last_msg)
             elif cmd == "want":
                 wanted = s.setdefault("wanted", [])
                 if not args or args[0].lower() == "list":
@@ -8600,7 +8729,8 @@ def run_gui(app: App, worker: threading.Thread) -> None:
             want = bool(s.get("sound_events", {}).get(kind, True))
             if var.get() != want:
                 var.set(want)
-        lines = [f"Kills {app.stats.kills} ({app.stats.kills_per_hour():.0f}/h)   Deaths {app.stats.deaths}"
+        lines = [f"Kills {app.stats.kills}" + (f" +{app.stats.aoe} AoE" if app.stats.aoe else "")
+                 + f" ({app.stats.kills_per_hour():.0f}/h)   Deaths {app.stats.deaths}"
                  f"   Potions {app.stats.potions}   Running {fmt_time(app.stats.run_time())}"]
         limits = []
         if app.stop_at is not None:

@@ -280,6 +280,10 @@ def _matches(words: list[str], names: list[str]) -> list[str]:
     return hits
 
 
+GEAR_TAGS = {"armor", "class", "helm", "helmet", "cape", "pet", "sword", "dagger", "axe", "mace", "staff", "wand",
+             "polearm", "gun", "bow", "gauntlet", "whip", "scythe", "ground", "necklace", "back", "wings"}
+
+
 def advise(info: dict | None, goal_items: set[str] | None = None, wanted: list[str] | None = None,
            endgame: list[str] | None = None, name: str = "") -> dict:
     """{"level": goal|endgame|keep|rare|skip|unknown, "verdict": KEEP/SKIP/..., "why": short reason,
@@ -295,6 +299,8 @@ def advise(info: dict | None, goal_items: set[str] | None = None, wanted: list[s
         return {"level": "goal", "verdict": "KEEP", "why": "needed for one of your goals", "uses": []}
     if not info or info.get("missing"):
         return {"level": "unknown", "verdict": "?", "why": "no AQW Wiki page found", "uses": []}
+    if info.get("disambiguation") or {"disambiguation", "cutscene"} & set(info.get("tags", [])):
+        return {"level": "unknown", "verdict": "?", "why": "several wiki pages share this name", "uses": []}
     uses = info["used_merge"] + info["used_shops"] + info["used_quests"] + info["required_for"]
     eg = _matches(endgame, uses)
     tags = set(info.get("tags", [])) | set(info.get("badges", []))
@@ -318,6 +324,25 @@ def advise(info: dict | None, goal_items: set[str] | None = None, wanted: list[s
     if rare:
         return {"level": "rare", "verdict": "MAYBE", "why": f"{'/'.join(rare)} item - keep it if you collect",
                 "uses": []}
+    # gear isn't used in merges but isn't junk: AC gear, rare drops and things you merged / bought / got
+    # from a quest are worth keeping if you wear or collect them (a classes' armor, a 1% drop armor...)
+    gear = sorted(tags & GEAR_TAGS)
+    if gear:
+        rarity = (info.get("rarity") or "").lower()
+        earned = tags & {"mergereward", "questreward", "shopitem", "aegift"}
+        if (info.get("sell_ac") or not info.get("sell_gold") or earned
+                or any(w in rarity for w in ("1%", "rare", "epic", "legendary", "artifact", "seasonal"))):
+            what = "AC " if info.get("sell_ac") else ""
+            return {"level": "rare", "verdict": "MAYBE", "why": f"{what}{gear[0]} - keep it if you wear or collect it",
+                    "uses": []}
+    if {"useitem", "potion", "scroll"} & tags:
+        return {"level": "rare", "verdict": "MAYBE", "why": "consumable (potion / scroll) - use it or keep it", "uses": []}
+    if {"obtainedonce", "questreward"} & tags:
+        return {"level": "rare", "verdict": "MAYBE", "why": "quest reward"
+                + (" you can only get once" if "obtainedonce" in tags else "") + " - keep it", "uses": []}
+    if info.get("sell_ac") or "questitem" in tags:
+        return {"level": "rare", "verdict": "MAYBE", "why": ("AC item" if info.get("sell_ac") else "quest item")
+                + ", no use listed on the wiki - keep it unless you're sure", "uses": []}
     if info.get("sell_gold"):
         return {"level": "skip", "verdict": "SKIP",
                 "why": f"sells for {info['sell_gold']:,} gold, no merge or quest use on the wiki", "uses": []}
