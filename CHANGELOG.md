@@ -2,6 +2,41 @@
 
 Newest first. The version is `APP_VERSION` in `auto_skills.py`; release tags are `v<version>`.
 
+## v1.1.1 - fixes from a day of real play, crash safety, any window size
+
+From v1.1.0 on, update with `update` (or `!aqw update`); no unzipping needed.
+
+### Fixes
+- **Cooldowns crept up every session.** A skill pressed just as the target died doesn't go off (the
+  game ignores it), and the helper counted that as a lost key press; after 3 of those it added 0.5s to
+  the skill's cooldown and never took it back. In one 15-minute session that took LOO skill 2 from 8s
+  to 10.5s. Now a press right before a kill or a target change isn't counted, a raised cooldown goes
+  back down a step at a time while presses keep landing, and `cd reset` undoes the raises at once.
+  At the first start, cooldowns older versions raised this way are put back (only where nothing else
+  changed them since); the terminal lists what was put back.
+- **A wrong number from shape reading.** The digit shapes were learned from every number on screen,
+  damage pop-ups and chat included (other fonts), and once turned a `1` into a `2`. Shapes are now
+  read and learned only for amounts (`x 12`), progress (`3/10`) and the XP counter, and a single digit
+  is never swapped for another single digit. Shapes learned by v1.1.0 are dropped and learned again.
+- **Small game windows.** At 1280x730 the drop box wasn't found at all (an item icon read as a letter
+  put the first row off its column) and at 960x550 most of it was missed (text too small for OCR).
+  The drop box column now goes by where most rows start, small windows are enlarged before OCR, the
+  quest tracker header is found when OCR joins its words, and the room label falls back to the main
+  read. Tested at 1920x1094, 1600x912, 1280x730 and 960x550.
+
+### New
+- **Crash safety:** an error that stops the helper is saved to `logs/crash.txt`; the supervisor
+  posts "Helper crashed" to Discord (with the error line, links removed) and starts the helper again,
+  paused, at most 3 times an hour. An error in the screen reading thread no longer stops screen
+  reading for the rest of the session: it is saved there too and reading carries on.
+- **Long sessions:** every 5 minutes the helper's memory, the OCR reader's memory and the OCR read
+  time are logged; `status` shows them, and if they keep climbing (after an hour) you get one warning
+  (terminal + Discord) suggesting a `restart`.
+- **`ocr undo`** (`!aqw ocr undo`, owner): forgets the digit shapes behind the latest number fix, if
+  it was wrong. `ocr` shows the picture file for each correction.
+- Tests: `tests/test_v111.py`, and `tests/test_resize.py` (the drop box, quests and room label drawn
+  by Windows at four window sizes and read with the real OCR).
+
 ## v1.1.0 - better screen reading, updates from GitHub
 
 This is the last update you install by hand: unzip into the same folder as before (your settings,

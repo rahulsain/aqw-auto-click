@@ -50,7 +50,7 @@ It ships two ways: as Python source (`python auto_skills.py LR bg`) and as `AQW-
 
 Files the helper writes next to itself (or next to the .exe), never committed: `screen_settings.json`,
 `skill_profiles.json`, `items.json`, `name_fixes.json`, `digit_glyphs.json`, `wiki_cache.json`,
-`discord_reacts.json`, `commands.txt`, `logs/` (with `logs/ocr_samples/`), `AQW-Helper.old.exe`.
+`discord_reacts.json`, `commands.txt`, `logs/` (with `logs/ocr_samples/` and `logs/crash.txt`), `AQW-Helper.old.exe`.
 
 ## How `auto_skills.py` is laid out (top to bottom)
 
@@ -66,10 +66,16 @@ Files the helper writes next to itself (or next to the .exe), never committed: `
 - **OCR**: `OcrWorker` keeps one PowerShell process using `Windows.Media.Ocr` (English first), with a
   watchdog (`TIMEOUT`: a hung read kills the process; the next read starts a fresh one).
   `OCR.read(img, boxes="words")` also returns word boxes.
-  - **Numbers by shape**: `fix_number_words` re-reads every number word (`number_text`) with
+  - **Numbers by shape**: `fix_number_words` re-reads amount / progress words (`number_text`,
+    `number_word_ok`; any number only in the XP counter; never in the chat area) with
     `GlyphReader` (`GLYPHS`, saved to `digit_glyphs.json`): `glyph_cuts` splits light marks at empty
     columns into 8x12 grey grids; shapes are learned from OCR's reads and a character is trusted after
-    `CONFIRM` different contexts. A number is replaced only when every mark matches clearly (`SURE`, `GAP`).
+    `CONFIRM` different contexts. A number is replaced only when every mark matches clearly (`SURE`, `GAP`),
+    and never one single digit for another. `GLYPHS.fixes` + `undo()` back `ocr undo`. Bump
+    `GlyphReader.VERSION` when what is learned changes (older files are then dropped).
+  - **Small windows**: `read_screen` asks the OCR process to enlarge the picture (`ocr_upscale`,
+    `OCR.read(..., up=)`); boxes come back in the picture's own pixels. `tests/test_resize.py` draws a
+    scene with real fonts at four sizes and reads it with the real OCR.
   - **Corrections log**: `OCR_LOG` (`OcrLog`) counts reads / corrections per area and saves small pictures
     to `logs/ocr_samples/`; shown by `ocr` / `!aqw ocr`. Call `OCR_LOG.note(area, read, used, frame, box)`
     when a new reader corrects something, so it can be measured.
@@ -103,6 +109,18 @@ Files the helper writes next to itself (or next to the .exe), never committed: `
 - **Startup**: `main()` (agreement → `App` → GUI), `supervise()` restarts the child on exit code 75
   (`restart` command), `child_command()` handles script vs exe, `hold_window()` keeps an exe console open
   after an error.
+- **Crashes**: an unhandled error in the child (start or main loop) → `write_crash` (`logs/crash.txt`) and
+  exit `CRASH_CODE` (70); `supervise()` then calls `crash_notice` (Discord, links removed) and starts the
+  child again (it starts paused), at most `CRASH_RESTARTS` times an hour. `reader_loop` catches its own
+  errors (logged, carries on). Only `CRASH_CODE` restarts: other exit codes (agreement declined, bad
+  profile name) end the supervisor as before.
+- **Press checks and cooldowns**: `verify_presses` ignores a press when the target died / changed right
+  after it (`target_change_at`) or was nearly dead; `_cdmiss` keeps the old value in the profile's
+  `cd_base`, `_maybe_lower_cd` / `_cdlower` walk it back, `cd reset` restores it. `repair_cooldowns` (once,
+  `cd_fix_done`) undoes raises older versions logged as `cd_raise`.
+- **Health**: `sample_health` (with each 5-minute checkpoint) logs `process_memory_mb()` for the helper
+  and the OCR process plus the OCR read time; `health_problems` compares with the first 20 minutes after
+  an hour; shown in `status`.
 
 ## Adding a feature (checklist)
 

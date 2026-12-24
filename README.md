@@ -41,7 +41,10 @@ Windows may warn about an unsigned exe. Compare the file's SHA256 with the relea
   for you - only when you ask.
 - **Stats**: CSV log per session, `history`, `compare` (best class per room), skill-use hints.
 - **Reading you can check**: numbers (drop amounts, quest progress) are read by each digit's shape,
-  learned from your own game; `ocr` shows what was corrected, with pictures in `logs/ocr_samples/`.
+  learned from your own game; `ocr` shows what was corrected, with pictures in `logs/ocr_samples/`,
+  and `ocr undo` forgets the shapes behind a wrong fix.
+- **Runs for hours**: a crash is written to `logs/crash.txt`, told on Discord and the helper starts again
+  (paused, at most 3 times an hour); `status` shows its memory and OCR speed, with a warning if they climb.
 - Runs under a small supervisor so `restart` reloads the code in the same window.
 
 ## Updating
@@ -53,8 +56,9 @@ Your settings and logs stay as they are. `update auto on` does it by itself at s
 ## Requirements
 
 - Windows 10 / 11, the AQW desktop launcher (Artix Games Launcher)
-- Any screen size and Windows display scaling: the game window can be any size (best from 960x550 up);
-  everything is measured on the game's own 960x550 stage and scaled.
+- Any screen size and Windows display scaling: the game window can be any size from 960x550 up (small
+  windows are enlarged before OCR; tested at 1920x1094, 1600x912, 1280x730 and 960x550); everything is
+  measured on the game's own 960x550 stage and scaled.
 - Only to run from source: Python 3.12 or newer (tested on 3.14). Standard library only - nothing to
   `pip install`.
 

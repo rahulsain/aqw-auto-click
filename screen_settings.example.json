@@ -37,6 +37,7 @@
  "ocr_samples": true,
  "update_check": true,
  "auto_update": false,
+ "cd_fix_done": false,
  "item_goals": {},
  "webhook": "",
  "discord_ping": "",
