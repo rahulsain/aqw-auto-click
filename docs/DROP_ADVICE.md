@@ -15,8 +15,10 @@ With `dropadvice discord` (the default) the same goes to Discord, grouped, at mo
 | KEEP (goal) | on your wanted list, an item goal, or a material for a `wiki goal` |
 | KEEP (end-game) | used in a merge / shop / quest whose name matches an end-game word (Legion, Nulgath, Ultra, Forge, ...) |
 | KEEP | used in some merge, shop or quest |
-| MAYBE | rare / seasonal / special offer, no use listed |
-| SKIP | used nowhere on the wiki (and what it sells for) |
+| MAYBE | rare / seasonal / special offer; gear worth keeping (AC, rare drop, merged / bought / quest
+reward); potions and scrolls; quest rewards you only get once |
+| SKIP | a common item used nowhere on the wiki (and what it sells for) - `junk` and `decline skip` only use these |
+| ? | no wiki page, or several pages share the name |
 | ? | no wiki page found (misread name?) |
 
 Commands: `wiki <item>`, `wiki goal add <item>`, `wiki endgame add|remove <words>`, `need <item>`, `junk`,

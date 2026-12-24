@@ -19,8 +19,19 @@
 With a bot set up the webhook is optional: the bot posts everything itself.
 
 `!aqw help` lists everything: summary, drops, box, value, quests, goals, status, shot, hints, compare,
-history, week, wiki, where, need, junk, rates, chat; owner only: start (resume), pause, restart, quit, want, goal,
-say, g, join, w, r, watch, mirror, advice, accept, decline.
+history, week, wiki, where, need, junk, rates, chat, ocr, version; owner only: start (resume), pause, restart,
+quit, update, ocr undo, want, goal, say, g, join, w, r, watch, mirror, advice, accept, decline.
+
+## Updates
+
+When a new release is out the bot says so once. `!aqw update` (owner) downloads it, checks it against the
+release's SHA256SUMS.txt, installs it and restarts the helper. `!aqw version` shows what you have.
+
+## Crashes and long sessions
+
+If the helper stops with an error, the bot posts "Helper crashed" with the error line; the helper starts
+again by itself, **paused** (`!aqw start` to go on). After 3 crashes in an hour it stays off. If memory or
+OCR read time keeps climbing over a long session, the bot says so once; `!aqw restart` clears it.
 
 ## Drop box from your phone
 
@@ -49,7 +60,7 @@ Colours as in the game: 🟢 guild, 🔵 local, 🟣 whisper.
 - `!aqw w <name> <text>` whispers (a name with spaces: `!aqw w super space alot > hi`), `!aqw r <text>` replies
   to the last whisper.
 - `!aqw watch add desolich` pings you when a chat line says that word, even with the mirror off. Your
-  character's name always pings; it's learned the first time you `!aqw say` something.
+  character's name always pings; it's read from the top left of the game (or `watch name <you>`).
 
 ## Reminders
 

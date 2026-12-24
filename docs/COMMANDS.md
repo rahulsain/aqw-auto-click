@@ -11,6 +11,7 @@ Commands (everything is also in the control window's tabs):
   execute 2 1 | execute clear     priority list once the target's HP is low;  executebelow 20
   boss 3 4 5 2 1 | boss clear     priority list once a fight lasts long (bosses);  bossafter 8 (seconds)
   cd 2=6 4=12 | cd clear | cd learned               cooldowns (used when the skill bar can't be read)
+  cd reset                 undo cooldowns raised after missed presses (they also drift back by themselves)
   if 5 mp>50 thp>30 | if 3 after4 | if 2 every30 | if 5 once | if 3 clear | if clear
   if 5 cycle8 (after 8 other skill presses)  | if 5 since4>15 (15s+ after skill 4)
   guide | guide reset      show the class guide note / reset this class to the guide order
@@ -62,7 +63,9 @@ Commands (everything is also in the control window's tabs):
   resetreminder 15 | off   Discord note before the daily reset (midnight server time, US Eastern)
   week | week on|off       your last 7 days; posted to Discord every Sunday evening
   restart                  close cleanly (summary saved, Discord told) and start again in this window
-  status                   running/paused, reads per minute, CPU, presses seen, bag, chat channel, Discord
+  version | update check   your version / is a newer one on GitHub?
+  update | update auto on|off   download the newest release (checked against its SHA256), install, restart
+  status                   running/paused, reads per minute, CPU, memory, presses seen, bag, chat, Discord
   cdcheck [seconds]        measure every skill's real cooldown while you fight (default 120s), then compare
   cds                      cooldowns measured so far vs this setup
   (stuck on guild chat? '!aqw say' switches back first; in game type '/say ' with a space)
@@ -79,6 +82,9 @@ Commands (everything is also in the control window's tabs):
   hints                    skills that sit unused (order / rule advice)   downtime   time without a target
   compare [days]           which class farms each room best (kills incl. AoE, drops per hour)
   doctor                   check everything the script needs, with a fix for each problem
+  ocr | ocr forget | ocr samples on|off   how well the screen is read: corrections per area, learned
+                           digit shapes, pictures of corrected spots in logs/ocr_samples
+  ocr undo                 a number was changed wrongly: forget the digit shapes behind the last change
   why                      for each skill: icon ready?, cooldown done?, rules ok?, last used
   trace [seconds] | off    log every skill decision (and why) to logs/trace.txt (default 60s)
                            (any command can also be written to commands.txt next to the script)
